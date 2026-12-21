@@ -829,7 +829,7 @@ class MainActivity : Activity() {
             if (!upgradeKey.hasKey()) {
                 present(AlertDialog.Builder(this)
                     .setTitle("Create your upgrade key")
-                    .setMessage("Generate one private 10-letter key. It is shown only once and never exported. Your Android identity must be verified first.")
+                    .setMessage("Generate one private, memorable English word of 6–10 letters. It is shown only once and never exported. Android identity verification is required.")
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Verify & generate") { _, _ -> reauthenticate { generateUpgradeKey(false) } }
                     .create())
@@ -840,7 +840,7 @@ class MainActivity : Activity() {
                 return
             }
             val input = ProtectedEditText(this).apply {
-                hint = "10 letters"
+                hint = "6–10 letters"
                 setSingleLine(true)
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 transformationMethod = PasswordTransformationMethod.getInstance()
@@ -856,20 +856,23 @@ class MainActivity : Activity() {
             }
             present(AlertDialog.Builder(this)
                 .setTitle("Authorize feature changes")
-                .setMessage("Enter your private upgrade key. It is verified on this device.")
+                .setMessage("Enter your private upgrade word or previous 10-letter key. Fresh Android authentication is also required.")
                 .setView(box)
                 .setNegativeButton("Cancel", null)
-                .setNeutralButton("Forgot key") { _, _ -> input.text.clear(); offerKeyRecovery("Generate a replacement key? The previous key will stop working.") }
+                .setNeutralButton("Replace key") { _, _ -> input.text.clear(); offerKeyRecovery("Generate a replacement key? The previous key will stop working.") }
                 .setPositiveButton("Verify") { _, _ ->
                     if (!unlocked || !resumed) { input.text.clear(); return@setPositiveButton }
                     try {
                         val ok = upgradeKey.verify(input.text.toString())
                         input.text.clear()
-                        if (ok && upgradeKey.requiresActivation(appVersion)) confirmVersionActivation()
-                        else if (ok) {
-                            if (afterVerified != null) afterVerified() else showFeatureAuthorization()
-                        }
-                        else reply("Upgrade key not accepted. Try again or recover your key.")
+                        if (ok) {
+                            // The memorable word is an extra confirmation, never sufficient
+                            // authentication by itself. Recheck Android identity for every use.
+                            reauthenticate {
+                                if (upgradeKey.requiresActivation(appVersion)) confirmVersionActivation()
+                                else if (afterVerified != null) afterVerified() else showFeatureAuthorization()
+                            }
+                        } else reply("Upgrade key not accepted. Try again or replace your key.")
                     } catch (_: Exception) {
                         input.text.clear()
                         reply("Upgrade key unavailable. Access denied.")
@@ -898,7 +901,7 @@ class MainActivity : Activity() {
             val key = upgradeKey.generate(rotate, appVersion)
             present(AlertDialog.Builder(this)
                 .setTitle("Your private upgrade key")
-                .setMessage(key + "\n\nWrite this down somewhere secure. It is displayed only once. Never say it aloud, send it in a chat, or share it. You may generate a replacement after identity verification.")
+                .setMessage(key + "\n\nThis private word is displayed only once. Save it securely. Never say it aloud, send it in a chat, or share it. Every use still requires Android authentication. You may generate a replacement after identity verification.")
                 .setPositiveButton("I have saved it") { _, _ -> if (unlocked && resumed) showAssistant() }
                 .create())
         } catch (_: Exception) { reply("The upgrade key could not be generated. No features were changed.") }
