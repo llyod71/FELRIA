@@ -17,6 +17,7 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.net.Uri
 import android.net.ConnectivityManager
 import android.net.Network
@@ -57,6 +58,7 @@ class MainActivity : Activity() {
     private lateinit var voiceCore: VoiceCore
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var localVoice: MediaPlayer? = null
     // Never persist an unlocked session. Every foreground entry starts with the gate.
     private lateinit var ownerAccess: OwnerAccessGate
     private lateinit var lockStatus: TextView
@@ -164,7 +166,7 @@ class MainActivity : Activity() {
         versionApproved = false
         activeDialog?.dismiss()
         activeDialog = null
-        tts?.stop()
+        stopSpeechPlayback()
         if (::field.isInitialized) field.text.clear()
         if (::transcript.isInitialized) transcript.text = ""
         if (::response.isInitialized) response.text = ""
@@ -233,21 +235,33 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(24), dp(36), dp(24), dp(24))
+            setPadding(dp(20), dp(16), dp(20), dp(24))
         }
         scroll.addView(root)
         root.addView(label("FELRIA", 34f, Color.WHITE, true))
         root.addView(label("Android voice assistant", 15f, muted))
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        controls.addView(actionButton("Tap to speak") { openVoiceInput() }, LinearLayout.LayoutParams(0, dp(54), 1f).apply { rightMargin = dp(4) })
+        controls.addView(actionButton("Hear FELRIA") { hearFelria() }, LinearLayout.LayoutParams(0, dp(54), 1f).apply { leftMargin = dp(4) })
+        root.addView(controls, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+        val voiceToggle = actionButton(if (voiceRepliesEnabled()) "Voice replies: ON" else "Voice replies: OFF") {}
+        voiceToggle.setOnClickListener {
+            val enabled = !voiceRepliesEnabled()
+            voicePrefs.edit().putBoolean("replies_enabled", enabled).apply()
+            voiceToggle.text = if (enabled) "Voice replies: ON" else "Voice replies: OFF"
+            if (!enabled) stopSpeechPlayback()
+        }
+        root.addView(voiceToggle, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(6) })
         voiceCore = VoiceCore(this)
-        root.addView(voiceCore, LinearLayout.LayoutParams(-1, dp(210)).apply { topMargin = dp(14) })
+        root.addView(voiceCore, LinearLayout.LayoutParams(-1, dp(116)).apply { topMargin = dp(6) })
         val learned = try { KnowledgeJournal.hasUnread(this) } catch (_: Exception) { false }
         response = label(if (learned) "I found something new! Shall we explore it?" else "How may I assist you?", 23f, Color.WHITE, true)
         root.addView(response)
         transcript = label("Ready for a command", 15f, muted)
         root.addView(transcript, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(22) })
-        root.addView(label("Voice commands locked until owner voice verification is available.", 14f, muted))
+        root.addView(label("Tap to speak offline, review the words, then tap Send. Wake word and voice-only commands are locked.", 14f, muted))
         field = ProtectedEditText(this).apply {
-            hint = "Type a command"
+            hint = "Type or speak a command"
             setHintTextColor(muted)
             setTextColor(Color.WHITE)
             setSingleLine(true)
@@ -268,7 +282,7 @@ class MainActivity : Activity() {
         root.addView(actionButton("Upgrade key & features") { showUpgradeKey() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(actionButton("Choose voice") { showVoiceOptions() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(actionButton("Owner voice practice") { openVoicePractice() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
-        root.addView(actionButton("Offline speech test") { openOfflineSpeechLab() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
+        root.addView(actionButton("Offline speech models") { openOfflineSpeechLab() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(actionButton("Online research") { showResearchTools() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         cancelWaitingButton = actionButton("Cancel waiting internet request") { cancelWaitingResearch(true) }
         cancelWaitingButton.visibility = if (PendingResearchQueue.peek() != null) View.VISIBLE else View.GONE
@@ -501,7 +515,7 @@ class MainActivity : Activity() {
                         cancelResearch()
                         cancelOfflineSpeech()
                         KnowledgeJournal.configure(this, false)
-                        tts?.stop()
+                        stopSpeechPlayback()
                         reply("Network lockdown enabled. Public research and automatic collection are paused. Private data stays local.")
                     } catch (_: Exception) { reply("Privacy setting could not be fully applied. Check the Privacy shield.") }
                 }
@@ -990,11 +1004,21 @@ class MainActivity : Activity() {
             }.setNegativeButton("Cancel", null).create())
     }
 
+    private fun openVoiceInput() {
+        if (!unlocked || !resumed || !versionApproved) return
+        stopSpeechPlayback()
+        val models = SpeechModelSpec.values()
+        val preferred = voicePrefs.getString("recognition_model", null)
+        val model = models.firstOrNull { it.id == preferred && OfflineSpeechEngine.installed(this, it) }
+            ?: models.firstOrNull { OfflineSpeechEngine.installed(this, it) }
+        if (model != null) requestSpeechTest(model) else openOfflineSpeechLab()
+    }
+
     private fun openOfflineSpeechLab() {
         if (!unlocked || !resumed || !versionApproved) return
         present(AlertDialog.Builder(this)
-            .setTitle("FELRIA offline speech test")
-            .setMessage("Install a small licensed public speech model once, then recognize short microphone recordings entirely on your phone. No Google or Wispr transcription, no transcript history, no uploads, no commands. Owner-speaker matching is not yet validated. Use harmless test phrases only in this development build.")
+            .setTitle("Set up offline voice input")
+            .setMessage("Install a small licensed speech model once, then recognize six-second microphone recordings entirely on your phone. No Google or Wispr transcription and no uploads or saved history. Review the transcript and tap Send yourself; FELRIA does not execute speech automatically. Owner-speaker verification is not yet available.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Verify identity") { _, _ -> reauthenticate { showOfflineSpeechLab() } }
             .create())
@@ -1019,10 +1043,13 @@ class MainActivity : Activity() {
         if (installed) {
             present(AlertDialog.Builder(this)
                 .setTitle(model.label + " • Offline")
-                .setMessage("The public Vosk model is installed. You can turn off internet or enable Network Lockdown before testing. Record only your own six-second test phrase. The transcript will be displayed privately, never saved or executed as a command.")
+                .setMessage("The public Vosk model is installed. Select it to record a six-second phrase offline. Review the transcript before placing it in the command box. Only a separate Send tap submits the command.")
                 .setNegativeButton("Back") { _, _ -> showOfflineSpeechLab() }
                 .setNeutralButton("Remove model") { _, _ -> confirmRemoveSpeechModel(model) }
-                .setPositiveButton("Record test") { _, _ -> requestSpeechTest(model) }
+                .setPositiveButton("Tap to speak") { _, _ ->
+                    voicePrefs.edit().putString("recognition_model", model.id).apply()
+                    requestSpeechTest(model)
+                }
                 .create())
         } else {
             present(AlertDialog.Builder(this)
@@ -1072,7 +1099,7 @@ class MainActivity : Activity() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             present(AlertDialog.Builder(this)
                 .setTitle("Microphone access")
-                .setMessage("Microphone permission is needed for deliberate offline speech testing. After granting it, reopen Offline speech test. It never starts automatically.")
+                .setMessage("Allow microphone access for deliberate offline voice input. After granting it, verify your identity again if needed and tap Tap to speak. Listening never starts automatically.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Request permission") { _, _ ->
                     if (unlocked && resumed && versionApproved) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 703)
@@ -1087,11 +1114,11 @@ class MainActivity : Activity() {
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
         cancelOfflineSpeech()
         cancelVoicePractice()
-        tts?.stop()
+        stopSpeechPlayback()
         val serial = ++speechSerial
         present(AlertDialog.Builder(this)
             .setTitle("Listening offline • " + model.label)
-            .setMessage("Say a short, harmless phrase now. Microphone stops after six seconds. No recording or result is saved.")
+            .setMessage("Speak your command now. The microphone stops after six seconds. No recording or result is saved.")
             .setCancelable(false)
             .setNegativeButton("Cancel") { _, _ -> cancelOfflineSpeech(); cancelVoicePractice(); reply("Speech test canceled.") }
             .create())
@@ -1125,13 +1152,21 @@ class MainActivity : Activity() {
                         if (text == null) {
                             reply("Offline recognition could not run. This model or device may be incompatible.")
                         } else {
-                            present(AlertDialog.Builder(this)
-                                .setTitle("Recognized locally • " + model.label)
-                                .setMessage((text.ifBlank { "No words recognized. Try speaking clearly and slowly." }) +
-                                    "\n\nTest transcription only. No saved history, cloud service, speaker identity claim or command execution.")
-                                .setNegativeButton("Close", null)
-                                .setPositiveButton("Test again") { _, _ -> requestSpeechTest(model) }
-                                .create())
+                            val review = text.trim()
+                            val dialog = AlertDialog.Builder(this)
+                                .setTitle("Review your words • " + model.label)
+                                .setMessage(review.ifBlank { "No words recognized. Try speaking clearly and slowly." } +
+                                    "\n\nRecognized offline. No command will run until you review it and tap Send.")
+                                .setNegativeButton("Cancel", null)
+                                .setNeutralButton("Record again") { _, _ -> requestSpeechTest(model) }
+                            if (review.isNotBlank()) dialog.setPositiveButton("Use words") { _, _ ->
+                                if (unlocked && resumed && versionApproved && ::field.isInitialized) {
+                                    field.setText(review)
+                                    field.setSelection(field.text.length)
+                                    response.text = "Review the command and tap Send."
+                                }
+                            }
+                            present(dialog.create())
                         }
                     }
                 }
@@ -1217,7 +1252,7 @@ class MainActivity : Activity() {
         if (!unlocked || !resumed || !versionApproved ||
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
         cancelVoicePractice()
-        tts?.stop()
+        stopSpeechPlayback()
         val serial = ++captureSerial
         present(AlertDialog.Builder(this)
             .setTitle("Recording your voice")
@@ -1336,10 +1371,70 @@ class MainActivity : Activity() {
         catch (_: SecurityException) { reply("Android blocked this action.") }
     }
 
+    private fun voiceRepliesEnabled() = voicePrefs.getBoolean("replies_enabled", true)
+
+    private fun stopSpeechPlayback() {
+        tts?.stop()
+        val player = localVoice
+        localVoice = null
+        if (player != null) {
+            try { player.release() } catch (_: RuntimeException) {}
+        }
+    }
+
+    // Play only pre-rendered, fixed public phrases bundled at build time.
+    // No conversation or microphone data ever reaches a speech synthesis app here.
+    private fun speakBundled(resource: String): Boolean {
+        if (!unlocked || !resumed || !versionApproved) return false
+        return try {
+            val id = resources.getIdentifier(resource, "raw", packageName)
+            if (id == 0) return false
+            val player = MediaPlayer.create(this, id) ?: return false
+            localVoice = player
+            player.setOnCompletionListener {
+                if (localVoice === it) { localVoice = null; it.release() }
+            }
+            player.setOnErrorListener { failed, _, _ ->
+                if (localVoice === failed) { localVoice = null; failed.release() }
+                true
+            }
+            player.start()
+            true
+        } catch (_: RuntimeException) { stopSpeechPlayback(); false }
+    }
+
+    private fun hearFelria() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val sample = "Hello, Master. I'm FELRIA. It's lovely to hear from you."
+        response.text = sample
+        stopSpeechPlayback()
+        if (!speakBundled("felria_voice_sample")) {
+            response.text = "$sample (Built-in voice unavailable. Check media volume or choose an installed offline voice.)"
+            reply(sample, publicSpeech = true)
+            response.text = "$sample (Using an installed offline voice if available.)"
+        }
+    }
+
     private fun reply(message: String, publicSpeech: Boolean = false) {
         if (!unlocked || !resumed) return
         response.text = message
-        if (!publicSpeech) { tts?.stop(); return }
+        stopSpeechPlayback()
+        if (!voiceRepliesEnabled()) return
+        val clip = when (message) {
+            "Hi! I am FELRIA, your personal assistant. How can I help today?" -> "felria_voice_hello"
+            "You're welcome! That was kind of you." -> "felria_voice_thanks"
+            "Why did the phone need glasses? It lost its contacts!" -> "felria_voice_joke"
+            "I'm glad to hear that! What made your day good?" -> "felria_voice_happy"
+            "I'm sorry you're feeling that way. Would you like to tell me what's on your mind?" -> "felria_voice_sad"
+            "I don't understand that command yet. Try a greeting, weather, a Wikipedia lookup, or opening YouTube." -> "felria_voice_unknown"
+            "Volume increased." -> "felria_voice_volume_up"
+            "Volume decreased." -> "felria_voice_volume_down"
+            "Opening YouTube." -> "felria_voice_youtube"
+            "Media muted." -> "felria_voice_muted"
+            else -> null
+        }
+        if (clip != null && speakBundled(clip)) return
+        if (!publicSpeech) return
         val engine = tts ?: return
         try {
             val language = TalkLanguage.detect(message)
@@ -1388,7 +1483,7 @@ class MainActivity : Activity() {
         staleConfirmation = null
         ownerAccess.cancel()
         activeDialog?.dismiss()
-        tts?.stop()
+        stopSpeechPlayback()
         tts?.shutdown()
         tts = null
         super.onDestroy()

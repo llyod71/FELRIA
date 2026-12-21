@@ -22,6 +22,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Generate bundled offline voice clips
+        run: |
+          python -m pip install "sherpa-onnx==1.12.34"
+          work="$(mktemp -d)"
+          curl --fail --location --retry 3 -o "$work/voice.tar.bz2" "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-ljspeech-medium.tar.bz2"
+          printf '%s  %s\n' '3dfb4b759d8be032a4903a9538d128b0fda2a06ab1de6cbc2d93a97e2dd83dba' "$work/voice.tar.bz2" | sha256sum --check -
+          tar -xjf "$work/voice.tar.bz2" -C "$work"
+          python scripts/generate_voice.py "$work/vits-piper-en_US-ljspeech-medium" app/src/main/res/raw
+          test -s app/src/main/res/raw/felria_voice_sample.wav
       - run: gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:

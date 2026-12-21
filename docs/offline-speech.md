@@ -18,3 +18,7 @@ Sources:
 - https://central.sonatype.com/artifact/com.alphacephei/vosk-android/0.3.75
 - https://alphacephei.com/vosk/models
 - https://github.com/alphacep/vosk-api
+
+
+## v0.10.0 UI update
+The authenticated home screen now exposes Tap to speak. Prefer the last selected installed model. The transcript is only inserted into the protected command field after an explicit Use words tap; separate Send is required. No automatic execution or speaker identity claim. The home screen also has Hear FELRIA and a voice-reply switch. The CI-bundled English audio consists solely of fixed public phrases (not private dialogue), produced using the LJSpeech-medium neural TTS model. Fully local arbitrary speech synthesis, speaker verification, wake word, Bengali ASR and hands-free actions remain future work. All on-device tests remain pending.

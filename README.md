@@ -76,3 +76,10 @@ The original `Untitled0.ipynb` is retained.
 
 ## Update compatibility
 Keep the Android application ID stable and increase versionCode for each update. Development CI produces debug APKs; their signing identity may differ between builds. Before storing irreplaceable private data, establish owner-controlled release signing (keys kept outside this public repository), verify in-place upgrades, and version local storage migrations. Never silently clear an encrypted vault on an update. The stable release signing and migration validation are future work.
+
+
+## v0.10.0 — visible voice controls
+- **Tap to speak** is on the home screen: select an installed Vosk model or set one up, record six seconds, review transcription and select Use words. Tap Send separately to act. No unverified speech automatically executes.
+- **Hear FELRIA** plays a built-in English feminine neural voice clip; Voice replies is an owner-adjustable toggle. Common English responses have fixed bundled speech, not arbitrary private speech synthesis. Audio stops when app locks, pauses or records. Existing public-only offline system voice option remains. Fully local dynamic TTS for arbitrary conversation is still pending.
+- CI renders public phrases using sherpa-onnx 1.12.34 and the pinned LJSpeech-medium model. Only generated WAV assets ship, not the build-time TTS runtime or model. The public-domain LJSpeech dataset and voice source are documented in [the model page](https://k2-fsa.github.io/sherpa/onnx/tts/all/English/vits-piper-en_US-ljspeech-medium.html). No user content participates in the build. A manual Gradle-only build without generating the clips will not include the built-in voice.
+- On-device tests pending: media volume, earphones, permission flow, model download, airplane mode, cancel/lock, no automatic execution, and privacy review. Voice-only authentication and always-on listening remain unavailable.
