@@ -21,6 +21,8 @@ internal class ParticleCoreView(context: Context) : View(context) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var player: MediaPlayer? = null
     private var clip = ""
+    private var generatedLevels: FloatArray? = null
+    private var generatedPosition: (() -> Int)? = null
     private var speaking = false
     private var startMs = 0L
     private var lastVolumeMs = 0L
@@ -70,10 +72,23 @@ internal class ParticleCoreView(context: Context) : View(context) {
         if (isAttachedToWindow && isShown) postOnAnimation(frame)
     }
 
+    internal fun speakDynamic(levels: FloatArray, position: () -> Int) {
+        stop()
+        generatedLevels = levels
+        generatedPosition = position
+        speaking = true
+        startMs = SystemClock.uptimeMillis()
+        lastVolumeMs = 0
+        contentDescription = "FELRIA particle sphere, speaking locally"
+        if (isAttachedToWindow && isShown) postOnAnimation(frame)
+    }
+
     internal fun stop() {
         speaking = false
         removeCallbacks(frame)
         player = null
+        generatedLevels = null
+        generatedPosition = null
         energy = 0f
         phase = 0f
         contentDescription = "FELRIA particle sphere, ready"
@@ -81,6 +96,14 @@ internal class ParticleCoreView(context: Context) : View(context) {
     }
 
     private fun amplitude(position: Int): Float {
+        val generated = generatedLevels
+        if (generated != null) {
+            val t = max(0, position) / 100f
+            val i = t.toInt()
+            val a = generated.getOrElse(i) { 0f }
+            val b = generated.getOrElse(i + 1) { 0f }
+            return a + (b - a) * (t - i)
+        }
         val levels = HologramEnvelope.levels[clip]
         if (levels == null) {
             // Public system TTS has no local envelope; use a restrained timed pulse.
@@ -98,7 +121,7 @@ internal class ParticleCoreView(context: Context) : View(context) {
             if (!speaking || !isAttachedToWindow || !isShown || windowVisibility != VISIBLE) return
             val now = SystemClock.uptimeMillis()
             val elapsed = (now - startMs).toInt()
-            val position = try { player?.currentPosition ?: elapsed } catch (_: RuntimeException) { elapsed }
+            val position = try { generatedPosition?.invoke() ?: player?.currentPosition ?: elapsed } catch (_: RuntimeException) { elapsed }
             if (now - lastVolumeMs >= 150) {
                 playbackVolume = try {
                     if (audioManager.isStreamMute(AudioManager.STREAM_MUSIC)) 0f
