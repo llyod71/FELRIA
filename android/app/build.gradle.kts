@@ -9,8 +9,8 @@ android {
         applicationId = "com.felria.assistant"
         minSdk = 31
         targetSdk = 34
-        versionCode = 15
-        versionName = "0.12.1"
+        versionCode = 16
+        versionName = "0.13.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -22,3 +22,4 @@ android {
 dependencies {
     implementation("com.alphacephei:vosk-android:0.3.75")
 }
+

@@ -11,6 +11,8 @@ import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.graphics.BitmapFactory
+import android.graphics.RectF
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -36,6 +38,7 @@ import java.text.DateFormat
 import java.util.Date
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -49,18 +52,22 @@ import java.util.Locale
 import kotlin.math.min
 
 class MainActivity : Activity() {
-    private val cyan = Color.rgb(109, 232, 255)
-    private val muted = Color.rgb(145, 173, 193)
-    private val background = Color.rgb(8, 18, 29)
+    private val cyan = Color.rgb(77, 232, 155)
+    private val muted = Color.rgb(145, 184, 165)
+    private val background = Color.rgb(6, 19, 14)
     private lateinit var transcript: TextView
     private lateinit var response: TextView
     private lateinit var field: EditText
     private lateinit var voiceCore: VoiceCore
+    private lateinit var hologramStatus: TextView
+    private lateinit var hearButton: Button
+    private var activeTtsId: String? = null
+    private var ttsSequence = 0L
     private lateinit var resultDetails: LinearLayout
     private lateinit var answerScroll: ScrollView
-    private val cardSurface = Color.rgb(23, 35, 52)
-    private val secondarySurface = Color.rgb(31, 45, 65)
-    private val lilac = Color.rgb(190, 172, 255)
+    private val cardSurface = Color.rgb(16, 37, 28)
+    private val secondarySurface = Color.rgb(24, 51, 39)
+    private val lilac = Color.rgb(155, 230, 187)
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var localVoice: MediaPlayer? = null
@@ -133,6 +140,25 @@ class MainActivity : Activity() {
                         ?: localVoices.firstOrNull { it.locale.language == "en" }
                     ttsReady = voice != null && engine.setVoice(voice) == TextToSpeech.SUCCESS
                     engine.setSpeechRate(0.94f)
+                    engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                            runOnUiThread {
+                                if (utteranceId != null && activeTtsId == utteranceId && unlocked && resumed)
+                                    showHologramSpeech("public", null)
+                            }
+                        }
+                        override fun onDone(utteranceId: String?) = finish(utteranceId)
+                        @Deprecated("Android legacy callback")
+                        override fun onError(utteranceId: String?) = finish(utteranceId)
+                        private fun finish(id: String?) {
+                            runOnUiThread {
+                                if (id != null && activeTtsId == id) {
+                                    activeTtsId = null
+                                    clearHologramSpeech()
+                                }
+                            }
+                        }
+                    })
                 }
             }
         }
@@ -295,9 +321,11 @@ class MainActivity : Activity() {
             setPadding(dp(12), dp(6), dp(12), dp(6))
             background = rounded(cardSurface, dp(24))
         }
-        voiceCore = VoiceCore(this)
-        hero.addView(voiceCore, LinearLayout.LayoutParams(dp(82), dp(82)))
+        voiceCore = VoiceCore(this, portrait = true)
+        hero.addView(voiceCore, LinearLayout.LayoutParams(dp(124), dp(224)))
         val heroText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), 0, dp(4), 0) }
+        hologramStatus = leftLabel("READY", 11f, cyan, true)
+        heroText.addView(hologramStatus)
         heroText.addView(leftLabel("I'm here, Master.", 20f, Color.WHITE, true))
         heroText.addView(leftLabel("Ask me a question or give me a command.", 13f, muted))
         hero.addView(heroText, LinearLayout.LayoutParams(0, -2, 1f))
@@ -358,7 +386,8 @@ class MainActivity : Activity() {
         composer.addView(inputRow, LinearLayout.LayoutParams(-1, -2))
         val voiceRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         voiceRow.addView(actionButton("Tap to speak") { openVoiceInput() }, LinearLayout.LayoutParams(0, dp(50), 1f).apply { rightMargin = dp(4) })
-        voiceRow.addView(secondaryButton("Hear FELRIA") { hearFelria() }, LinearLayout.LayoutParams(0, dp(50), 1f).apply { leftMargin = dp(4) })
+        hearButton = secondaryButton("Hear FELRIA") { hearFelria() }
+        voiceRow.addView(hearButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply { leftMargin = dp(4) })
         composer.addView(voiceRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
         composer.addView(label("Offline voice • Review words before sending", 12f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         root.addView(composer, LinearLayout.LayoutParams(-1, -2))
@@ -367,7 +396,7 @@ class MainActivity : Activity() {
         window.decorView.post { resumePendingResearch() }
     }
 
-    private fun backgroundColorForField() = Color.rgb(10, 21, 35)
+    private fun backgroundColorForField() = Color.rgb(8, 24, 17)
 
     private fun secondaryButton(text: String, action: () -> Unit) = actionButton(text, action).apply {
         setTextColor(Color.WHITE)
@@ -1776,7 +1805,22 @@ class MainActivity : Activity() {
 
     private fun voiceRepliesEnabled() = voicePrefs.getBoolean("replies_enabled", true)
 
+    private fun showHologramSpeech(resource: String, player: MediaPlayer?) {
+        if (::hologramStatus.isInitialized) hologramStatus.text = "SPEAKING"
+        if (::hearButton.isInitialized) hearButton.text = "Stop voice"
+        if (::voiceCore.isInitialized) voiceCore.speak(resource, player)
+        if (::answerScroll.isInitialized) answerScroll.smoothScrollTo(0, 0)
+    }
+
+    private fun clearHologramSpeech() {
+        if (::hologramStatus.isInitialized) hologramStatus.text = "READY"
+        if (::hearButton.isInitialized) hearButton.text = "Hear FELRIA"
+        if (::voiceCore.isInitialized) voiceCore.stop()
+    }
+
     private fun stopSpeechPlayback() {
+        activeTtsId = null
+        clearHologramSpeech()
         tts?.stop()
         val player = localVoice
         localVoice = null
@@ -1795,20 +1839,22 @@ class MainActivity : Activity() {
             val player = MediaPlayer.create(this, id) ?: return false
             localVoice = player
             player.setOnCompletionListener {
-                if (localVoice === it) { localVoice = null; it.release() }
+                if (localVoice === it) { localVoice = null; it.release(); clearHologramSpeech() }
             }
             player.setOnErrorListener { failed, _, _ ->
-                if (localVoice === failed) { localVoice = null; failed.release() }
+                if (localVoice === failed) { localVoice = null; failed.release(); clearHologramSpeech() }
                 true
             }
             player.start()
+            showHologramSpeech(resource, player)
             true
         } catch (_: RuntimeException) { stopSpeechPlayback(); false }
     }
 
     private fun hearFelria() {
         if (!unlocked || !resumed || !versionApproved) return
-        val sample = "Hello, Master. I'm FELRIA. It's lovely to hear from you."
+        if (localVoice != null || activeTtsId != null) { stopSpeechPlayback(); return }
+        val sample = "Hey, Master! I'm FELRIA. It's lovely to hear from you."
         clearAnswerDetails()
         response.text = sample
         stopSpeechPlayback()
@@ -1848,7 +1894,12 @@ class MainActivity : Activity() {
             val voice = supported.firstOrNull { it.name == preferred } ?: supported.maxByOrNull { it.quality }
             if (voice != null && engine.setVoice(voice) == TextToSpeech.SUCCESS) {
                 ttsReady = true
-                engine.speak(message, TextToSpeech.QUEUE_FLUSH, null, "felria-reply")
+                val id = "felria-reply-${++ttsSequence}"
+                activeTtsId = id
+                if (engine.speak(message, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
+                    activeTtsId = null
+                    clearHologramSpeech()
+                }
             } else engine.stop()
         } catch (_: RuntimeException) { /* Text remains visible if local TTS is unavailable. */ }
     }
@@ -1856,7 +1907,7 @@ class MainActivity : Activity() {
     private fun actionButton(text: String, action: () -> Unit) = Button(this).apply {
         this.text = text
         isAllCaps = false
-        setTextColor(Color.rgb(5, 22, 34))
+        setTextColor(Color.rgb(5, 26, 15))
         textSize = 16f
         background = rounded(cyan, dp(14))
         filterTouchesWhenObscured = true
@@ -1894,7 +1945,57 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private class VoiceCore(context: android.content.Context) : View(context) {
+    private class VoiceCore(context: android.content.Context, private val portrait: Boolean = false) : View(context) {
+        private val images = if (portrait) arrayOf(
+            BitmapFactory.decodeResource(resources, R.drawable.felria_avatar_idle),
+            BitmapFactory.decodeResource(resources, R.drawable.felria_avatar_talk),
+            BitmapFactory.decodeResource(resources, R.drawable.felria_avatar_smile)
+        ) else emptyArray()
+        private var speaking = false
+        private var player: MediaPlayer? = null
+        private var clip = ""
+        private var started = 0L
+        private var frame = 0
+        private var scan = 0f
+        private val tick = object : Runnable {
+            override fun run() {
+                if (!speaking || !isAttachedToWindow) return
+                val elapsed = (SystemClock.uptimeMillis() - started).toInt()
+                val position = try { player?.currentPosition ?: elapsed } catch (_: RuntimeException) { elapsed }
+                val levels = HologramEnvelope.levels[clip]
+                val duration = try { player?.duration ?: 0 } catch (_: RuntimeException) { 0 }
+                val voiced = levels?.getOrNull(position / 100)?.let { it >= 2 } ?: (position / 160 % 4 != 0)
+                val cheerful = clip.endsWith("thanks") || clip.endsWith("joke") || clip.endsWith("happy") || clip.endsWith("sample")
+                frame = if (cheerful && duration > 0 && position > duration - 420) 2
+                    else if (voiced) 1 else if (cheerful || blushing) 2 else 0
+                scan = (elapsed % 1900) / 1900f
+                invalidate()
+                postDelayed(this, 100L)
+            }
+        }
+        fun speak(resource: String, media: MediaPlayer?) {
+            if (!portrait) return
+            removeCallbacks(tick)
+            speaking = true
+            clip = resource
+            player = media
+            started = SystemClock.uptimeMillis()
+            frame = 1
+            contentDescription = "FELRIA is speaking"
+            tick.run()
+        }
+        fun stop() {
+            removeCallbacks(tick)
+            speaking = false
+            player = null
+            frame = 0
+            contentDescription = "FELRIA is ready"
+            invalidate()
+        }
+        override fun onDetachedFromWindow() {
+            stop()
+            super.onDetachedFromWindow()
+        }
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var blushing = false
         fun blush() {
@@ -1904,17 +2005,37 @@ class MainActivity : Activity() {
         }
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            if (portrait && images.isNotEmpty()) {
+                val bitmap = images[if (speaking) frame else if (blushing) 2 else 0]
+                if (bitmap != null) {
+                    val scale = min(width.toFloat() / bitmap.width, height.toFloat() / bitmap.height)
+                    val w = bitmap.width * scale
+                    val h = bitmap.height * scale
+                    val target = RectF((width - w) / 2f, (height - h) / 2f, (width + w) / 2f, (height + h) / 2f)
+                    paint.style = Paint.Style.FILL
+                    paint.color = Color.WHITE
+                    paint.alpha = if (speaking) 255 else 235
+                    paint.isFilterBitmap = true
+                    canvas.drawBitmap(bitmap, null, target, paint)
+                    if (speaking) {
+                        paint.color = Color.argb(74, 110, 255, 183)
+                        val y = target.top + scan * target.height()
+                        canvas.drawRect(target.left, y, target.right, y + 2f, paint)
+                    }
+                    return
+                }
+            }
             val cx = width / 2f
             val cy = height / 2f
             val radius = min(width, height) * .36f
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 2f
             for (i in 0..3) {
-                paint.color = if (blushing) Color.argb(235 - i * 45, 255, 143, 183) else Color.argb(235 - i * 45, 109, 232, 255)
+                paint.color = if (blushing) Color.argb(235 - i * 45, 255, 143, 183) else Color.argb(235 - i * 45, 77, 232, 155)
                 canvas.drawCircle(cx, cy, radius * (0.52f + i * .16f), paint)
             }
             paint.strokeWidth = 3f
-            paint.color = if (blushing) Color.rgb(255, 204, 223) else Color.rgb(190, 247, 255)
+            paint.color = if (blushing) Color.rgb(255, 204, 223) else Color.rgb(184, 255, 216)
             val wave = android.graphics.Path()
             val points = floatArrayOf(0f, 0f, -.18f, .2f, -.44f, .42f, -.24f, .16f, 0f, 0f)
             points.forEachIndexed { index, value ->
@@ -1925,3 +2046,4 @@ class MainActivity : Activity() {
         }
     }
 }
+
