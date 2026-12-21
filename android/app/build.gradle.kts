@@ -1,3 +1,4 @@
+import java.io.File
 import java.net.URL
 import java.security.MessageDigest
 
@@ -11,7 +12,7 @@ plugins {
 val sherpaAar = layout.projectDirectory.file("libs/sherpa-onnx-1.12.34.aar").asFile
 val sherpaSha = "9042637b206ef2dd98ea3a2fe28ffaa7e8767557848d94b5e25c268db188535b"
 val sherpaBytes = 47194272L
-fun verifySherpa(file: java.io.File): Boolean {
+fun verifySherpa(file: File): Boolean {
     if (!file.isFile || file.length() != sherpaBytes) return false
     val digest = MessageDigest.getInstance("SHA-256")
     file.inputStream().buffered().use { input ->
@@ -30,7 +31,7 @@ val prepareSherpaRuntime = tasks.register("prepareSherpaRuntime") {
     doLast {
         if (!verifySherpa(sherpaAar)) {
             sherpaAar.parentFile.mkdirs()
-            val stage = java.io.File(sherpaAar.parentFile, "sherpa-onnx.download")
+            val stage = File(sherpaAar.parentFile, "sherpa-onnx.download")
             try {
                 val conn = URL("https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.34/sherpa-onnx-1.12.34.aar").openConnection()
                 conn.connectTimeout = 30000
