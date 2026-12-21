@@ -1,6 +1,6 @@
 # FELRIA: continual-learning architecture
 
-Status: design specification, not implemented. This describes software boundaries and future milestones, not a training dataset.
+Status: v0.4.0 implements optional public reference retrieval and local journal only. Independent model training, general conversation and external-service integration are future milestones.
 
 ## Long-term objective
 
@@ -20,7 +20,7 @@ FELRIA should be usable without third-party generative AI or voice services for 
 2. Use only independently obtained material for which training is authorized. Maintain a provenance and rights record. Third-party service content, user data and copyrighted material must not enter training by default.
 3. Run training jobs in a controlled, resource-limited environment; allow the user to review cost and stop the process.
 4. Save a candidate version separately from the currently running version. Validate candidate behavior, safety, latency, and reliable execution of supported commands before promotion.
-5. Permit deployment only after evaluation and user approval, preserving rollback to the previous version. Do not let external content or the model grant itself phone permissions, change its own code, or execute arbitrary commands.
+5. Permit deployment only after evaluation and explicit user approval via authenticated upgrade-key activation, preserving rollback to the previous version. Do not let external content or the model grant itself phone permissions, change its own code, or execute arbitrary commands.
 6. Show the model version and a learning/activity log. Keep only authorized material with retention and deletion controls.
 
 Routine memory updates can be automated under user-selected rules; weight updates require the separate controlled training process. Use the scheduler only after the user enables it and sets limits. Do not promise unbounded self-improvement.
@@ -45,3 +45,5 @@ Use independently acquired and properly permitted resources, including eligible 
 - M7: evaluate independent components and progressively disable optional external services only when the replacement is reliable.
 
 Large-scale general-purpose language and voice models need substantially more resources than a phone or a typical free notebook runtime. Initial models will be small and narrow in capability. No claim that FELRIA already trains itself, possesses consciousness, or can fully replace general-purpose hosted AI systems.
+
+For the initial bounded network collection and owner-controlled version activation, see [upgrade authorization and daily knowledge](upgrade-and-knowledge.md).

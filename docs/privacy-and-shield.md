@@ -8,7 +8,7 @@
 - Model inference should increasingly run locally. If resource-intensive nonpersonal model training is needed on external compute, it must be an opt-in process with clear data and cost limits; personal memory stays local. Uninstalling the app or losing the phone may mean losing notes and model files. Future optional encrypted local export must be user-initiated.
 
 ## Initial hardening
-The starter now has cleartext-denial network settings, backup exclusions, explicit local memory consent and an encrypted memory vault. No INTERNET permission is declared yet. Applications launched by FELRIA have their own behavior. TTS selects an advertised offline voice only; if no suitable offline voice is installed, replies are displayed as text.
+The starter now has cleartext-denial network settings, backup exclusions, explicit local memory consent and an encrypted memory vault. v0.4.0 declares INTERNET, ACCESS_NETWORK_STATE and RECEIVE_BOOT_COMPLETED for the opt-in public knowledge job. It makes only a fixed HTTPS Wikipedia API request, with no private data, follows no redirects, and caps response size. The journal is app-private no-backup storage for public text; unlike personal notes, its public article extracts are not encrypted. Applications launched by FELRIA have their own behavior. TTS selects an advertised offline voice only; if no suitable offline voice is installed, replies are displayed as text.
 
 ## Owner verification
 See [owner-only voice interaction](owner-voice-verification.md). v0.3.0 uses a system-authenticated, fail-closed entry screen, relocks on pause and blocks screen capture. Future local voice matching will gate spoken requests, with Android authentication for private app entry, sensitive actions and voice enrollment. Do not rely on voice alone as strong authentication.
@@ -29,4 +29,4 @@ References:
 - https://developer.android.com/training/package-visibility
 - https://support.google.com/android/answer/2812853
 
-Status: Initial hardening, encrypted note storage and the v0.3.0 app entry gate are source-code changes; test APK and device validation are required. Advanced threat detection is future work.
+Status: The app entry gate, upgrade authorization and optional public knowledge collection require target-device validation. The learning scheduler is disabled by default. A ten-letter key is an additional local control, not a substitute for signing or strong system authentication. Advanced threat detection is future work.

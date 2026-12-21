@@ -9,7 +9,7 @@ A personal native Android voice assistant, with an independently developed reaso
 - Keep personal data and any credentials out of this public repository.
 
 ## Milestone 1 — Android starter
-The `android/` module contains a foreground typed-command prototype with offline Android speech synthesis when available. It can open YouTube, open Settings, open Bluetooth settings, adjust media volume, and prepare phone number dialing in the system Phone app. It does not yet listen for a wake word, answer calls, or use Wispr Flow. Speech input is paused in v0.3.0 until owner speaker verification is implemented; synthesized replies depend on an installed offline voice. No cloud AI or API keys are included.
+The `android/` module contains a foreground typed-command prototype with offline Android speech synthesis when available. It can open YouTube, open Settings, open Bluetooth settings, adjust media volume, and prepare phone number dialing in the system Phone app. It does not yet listen for a wake word, answer calls, or use Wispr Flow. Speech input is paused since v0.3.0 until owner speaker verification is implemented; synthesized replies depend on an installed offline voice. No cloud AI or API keys are included.
 
 Build with JDK 17, Gradle 8.9, and Android SDK Platform 35:
 ```sh
@@ -19,13 +19,20 @@ gradle :app:assembleDebug
 APK output: `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Continual learning and independence
-The long-term architecture includes editable personal memory, independent model development, authorized data, controlled scheduled learning, reproducible evaluation, and version rollback. See [the continual-learning design](docs/continual-learning.md). This is a roadmap, not yet implemented.
+The long-term architecture includes editable personal memory, independent model development, authorized data, controlled scheduled learning, reproducible evaluation, and version rollback. See [the continual-learning design](docs/continual-learning.md). v0.4.0 implements an opt-in, local public knowledge journal. The scheduler can collect one attributed Wikipedia extract approximately every 12 hours on unmetered internet and when battery is not low. Android controls timing; this is retrieval, not autonomous model training. Independent model learning remains a roadmap.
 
 ## Local privacy and Shield
 A local-only private memory vault supports explicitly approved notes (not automatic conversation logging). The vault uses Android Keystore AES-GCM and app-private no-backup storage. The app disables backups and disallows cleartext traffic. The first security check reports screen-lock status and the installed security patch date; it does not detect malware. The v0.3.0 prototype no longer launches the external speech recognition service; voice input will return with the owner-verification layer. Spoken responses use an advertised offline voice if installed. See [the privacy and Shield design](docs/privacy-and-shield.md).
 
 ## Owner-only voice interaction
 The [owner voice verification design](docs/owner-voice-verification.md) requires local enrolled-speaker matching, fail-closed unknown-voice handling, and separate strong Android authentication for sensitive actions. **v0.3.0 implements a separate Android authentication gate for all access to the private interface.** The app starts locked, even when launched by another assistant, asks for system authentication, and relocks when paused. Private dialogs and commands are inaccessible before authentication; screenshots and recent-task previews are blocked by FLAG_SECURE. Android may offer an enrolled strong biometric or the device credential. This is not owner-specific voice or face matching, and any authorized device credential or eligible enrolled biometric can satisfy it. Voice commands remain disabled rather than execute unverified speech. The planned voice-first check, generic rejection of unknown speakers, and fallback to OS authentication are not yet implemented.
+
+## v0.4.0 — upgrade authorization and personality
+- On first authenticated launch, generate a private ten-letter key after fresh Android authentication. Display once; store only an Android Keystore HMAC verifier and a persistent failed-attempt counter. After five failed attempts, recover by generating a fresh key following system authentication. Never speak or send the key; do not use it as an API credential.
+- Require the key to approve installed version changes and to enable new feature functionality inside FELRIA. This cannot stop Android's package installer from installing a correctly signed update. Stable release signing, review and safe model-artifact verification remain separate requirements. An APK's own code must enforce the gate; untrusted modified apps are not protected by this scheme.
+- Optional learning journal: public text only, bounded local history with source and date; no private memory upload, no automatic cloud storage. Disable/erase from the journal. No arbitrary internet browsing or vendor-output training.
+- Select an installed offline TTS voice, use a relaxed speech rate, friendly phrases and a short pink core animation in response to thanks. This is a simulated expression, not sentience or a neural conversational model. Actual voice quality depends on the installed TTS engine. Voice input continues to be disabled pending owner voice verification.
+- See [upgrade authorization and daily knowledge](docs/upgrade-and-knowledge.md).
 
 ## Next milestones
 1. Test the starter and authentication gate on the target phone before enabling further voice features.

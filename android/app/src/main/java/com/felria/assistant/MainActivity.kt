@@ -15,6 +15,11 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Build
 import android.os.SystemClock
+import android.text.InputFilter
+import android.text.InputType
+import android.text.method.PasswordTransformationMethod
+import java.text.DateFormat
+import java.util.Date
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
@@ -36,17 +41,23 @@ class MainActivity : Activity() {
     private lateinit var transcript: TextView
     private lateinit var response: TextView
     private lateinit var field: EditText
+    private lateinit var voiceCore: VoiceCore
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     // Never persist an unlocked session. Every foreground entry starts with the gate.
     private lateinit var ownerAccess: OwnerAccessGate
     private lateinit var lockStatus: TextView
     private var unlocked = false
+    private var versionApproved = false
+    private val appVersion by lazy { packageManager.getPackageInfo(packageName, 0).longVersionCode }
     private var resumed = false
     private var firstPrompt = true
     private var pendingSuccessAt: Long? = null
+    private var pendingAfterAuth: (() -> Unit)? = null
     private var activeDialog: AlertDialog? = null
     private val memory by lazy { LocalMemoryStore(this) }
+    private val upgradeKey by lazy { UpgradeKeyStore(this) }
+    private val voicePrefs by lazy { getSharedPreferences("voice_style_v1", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,10 +72,13 @@ class MainActivity : Activity() {
                 if (engine != null) {
                     val locale = Locale.getDefault()
                     val localVoices = engine.voices.orEmpty().filter { !it.isNetworkConnectionRequired }
-                    val voice = localVoices.firstOrNull { it.locale == locale }
+                    val chosen = voicePrefs.getString("voice", null)
+                    val voice = localVoices.firstOrNull { it.name == chosen }
+                        ?: localVoices.firstOrNull { it.locale == locale }
                         ?: localVoices.firstOrNull { it.locale.language == locale.language }
                         ?: localVoices.firstOrNull { it.locale.language == "en" }
                     ttsReady = voice != null && engine.setVoice(voice) == TextToSpeech.SUCCESS
+                    engine.setSpeechRate(0.94f)
                 }
             }
         }
@@ -75,10 +89,13 @@ class MainActivity : Activity() {
         super.onPostResume()
         resumed = true
         val success = pendingSuccessAt
+        val action = pendingAfterAuth
         pendingSuccessAt = null
+        pendingAfterAuth = null
         if (success != null && SystemClock.elapsedRealtime() - success <= 5000L &&
             getSystemService(KeyguardManager::class.java).isDeviceSecure) {
             unlockAssistant()
+            if (unlocked) action?.invoke()
         } else if (firstPrompt && !unlocked) {
             firstPrompt = false
             window.decorView.post { if (resumed && !unlocked) requestOwnerAccess() }
@@ -88,17 +105,21 @@ class MainActivity : Activity() {
     override fun onPause() {
         resumed = false
         pendingSuccessAt = null
-        if (unlocked) {
-            unlocked = false
-            activeDialog?.dismiss()
-            activeDialog = null
-            tts?.stop()
-            field.text.clear()
-            transcript.text = ""
-            response.text = ""
-            showLocked()
-        }
+        pendingAfterAuth = null
+        if (unlocked) lockInterface()
         super.onPause()
+    }
+
+    private fun lockInterface() {
+        unlocked = false
+        versionApproved = false
+        activeDialog?.dismiss()
+        activeDialog = null
+        tts?.stop()
+        if (::field.isInitialized) field.text.clear()
+        if (::transcript.isInitialized) transcript.text = ""
+        if (::response.isInitialized) response.text = ""
+        showLocked()
     }
 
     private fun showLocked() {
@@ -123,17 +144,23 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
-    private fun requestOwnerAccess() {
+    private fun requestOwnerAccess(afterUnlock: (() -> Unit)? = null) {
         if (!resumed || unlocked || isFinishing || isDestroyed) return
         ownerAccess.request(
             onSuccess = {
                 if (!isFinishing && !isDestroyed) {
-                    if (resumed) unlockAssistant()
-                    else pendingSuccessAt = SystemClock.elapsedRealtime()
+                    if (resumed) {
+                        unlockAssistant()
+                        if (unlocked) afterUnlock?.invoke()
+                    } else {
+                        pendingSuccessAt = SystemClock.elapsedRealtime()
+                        pendingAfterAuth = afterUnlock
+                    }
                 }
             },
             onDenied = { message ->
                 pendingSuccessAt = null
+                pendingAfterAuth = null
                 if (!unlocked && !isFinishing && !isDestroyed) lockStatus.text = message
             }
         )
@@ -147,6 +174,11 @@ class MainActivity : Activity() {
     }
 
     private fun showAssistant() {
+        versionApproved = try { !upgradeKey.requiresActivation(appVersion) } catch (_: Exception) { false }
+        if (!versionApproved) {
+            showActivationScreen()
+            return
+        }
         val scroll = ScrollView(this).apply { setBackgroundColor(this@MainActivity.background); isFillViewport = true }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -156,8 +188,10 @@ class MainActivity : Activity() {
         scroll.addView(root)
         root.addView(label("FELRIA", 34f, Color.WHITE, true))
         root.addView(label("Android voice assistant", 15f, muted))
-        root.addView(VoiceCore(this), LinearLayout.LayoutParams(-1, dp(210)).apply { topMargin = dp(14) })
-        response = label("How may I assist you?", 23f, Color.WHITE, true)
+        voiceCore = VoiceCore(this)
+        root.addView(voiceCore, LinearLayout.LayoutParams(-1, dp(210)).apply { topMargin = dp(14) })
+        val learned = try { KnowledgeJournal.hasUnread(this) } catch (_: Exception) { false }
+        response = label(if (learned) "I found something new! Shall we explore it?" else "How may I assist you?", 23f, Color.WHITE, true)
         root.addView(response)
         transcript = label("Ready for a command", 15f, muted)
         root.addView(transcript, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(22) })
@@ -178,13 +212,34 @@ class MainActivity : Activity() {
         root.addView(actionButton("Send") { submit() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(actionButton("Private memory") { showMemory() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(12) })
         root.addView(actionButton("Security check") { securityCheck() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
+        root.addView(actionButton("Learning journal") { showLearningJournal() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
+        root.addView(actionButton("Upgrade key & features") { showUpgradeKey() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
+        root.addView(actionButton("Choose voice") { showVoiceOptions() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(label("Try: Open YouTube · Volume down · Remember that …", 14f, muted),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
         setContentView(scroll)
     }
 
+    private fun showActivationScreen() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(this@MainActivity.background)
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+        }
+        root.addView(label("FELRIA", 34f, Color.WHITE, true))
+        root.addView(VoiceCore(this), LinearLayout.LayoutParams(-1, dp(170)))
+        root.addView(label("Upgrade authorization", 23f, Color.WHITE, true))
+        val has = try { upgradeKey.hasKey() } catch (_: Exception) { true }
+        response = label(if (has) "Verify your upgrade key to activate this version." else "Create your private upgrade key to activate FELRIA.", 15f, muted)
+        root.addView(response, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(20) })
+        root.addView(actionButton(if (has) "Verify upgrade key" else "Create upgrade key") { showUpgradeKey() },
+            LinearLayout.LayoutParams(-1, dp(56)))
+        setContentView(root)
+    }
+
     private fun submit() {
-        if (!unlocked || !resumed) return
+        if (!unlocked || !resumed || !versionApproved) return
         val command = field.text.toString().trim()
         if (unlocked && command.isNotEmpty()) {
             field.text.clear()
@@ -193,7 +248,7 @@ class MainActivity : Activity() {
     }
 
     private fun execute(raw: String) {
-        if (!unlocked || !resumed) return
+        if (!unlocked || !resumed || !versionApproved) return
         transcript.text = raw
         val command = raw.lowercase(Locale.ROOT)
             .replace(Regex("^\\s*(hey\\s+)?felria[\\s,!:.-]*"), "")
@@ -207,6 +262,8 @@ class MainActivity : Activity() {
                 confirmMemory(note)
             }
             command in listOf("show memory", "private memory", "what do you remember") -> showMemory()
+            command in listOf("what did you learn", "what have you learned", "learning journal") -> showLearningJournal()
+            command in listOf("upgrade", "upgrade key", "add features") -> showUpgradeKey()
             command in listOf("security check", "check security", "check my phone security") -> securityCheck()
             command in listOf("open youtube", "launch youtube") -> {
                 val intent = packageManager.getLaunchIntentForPackage("com.google.android.youtube")
@@ -229,7 +286,11 @@ class MainActivity : Activity() {
                     open(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)), "Opening the dialer. Confirm the number to call.")
                 } else reply("Contact name lookup isn't enabled yet. You can say a phone number.")
             }
-            command in listOf("hello", "hi", "hey", "who are you") -> reply("I am FELRIA, your personal voice assistant.")
+            command in listOf("hello", "hi", "hey", "who are you") -> reply("Hi! I am FELRIA, your personal assistant. How can I help today?")
+            command in listOf("thank you", "thanks", "thanks felria") -> {
+                reply("You’re welcome! That was kind of you.")
+                if (::voiceCore.isInitialized) voiceCore.blush()
+            }
             else -> reply("That command isn't available yet. Try opening YouTube or asking me to adjust media volume.")
         }
     }
@@ -257,7 +318,7 @@ class MainActivity : Activity() {
     }
 
     private fun showMemory() {
-        if (!unlocked || !resumed) return
+        if (!unlocked || !resumed || !versionApproved) return
         try {
             val notes = memory.read()
             val message = if (notes.isEmpty()) "No saved notes. Type: Remember that followed by a preference or fact."
@@ -288,8 +349,182 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun securityCheck() {
+    private fun reauthenticate(action: () -> Unit) {
         if (!unlocked || !resumed) return
+        lockInterface()
+        requestOwnerAccess(action)
+    }
+
+    private fun showUpgradeKey() {
+        if (!unlocked || !resumed) return
+        try {
+            if (!upgradeKey.hasKey()) {
+                present(AlertDialog.Builder(this)
+                    .setTitle("Create your upgrade key")
+                    .setMessage("Generate one private 10-letter key. It is shown only once and never exported. Your Android identity must be verified first.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Verify & generate") { _, _ -> reauthenticate { generateUpgradeKey(false) } }
+                    .create())
+                return
+            }
+            if (upgradeKey.isBlocked()) {
+                offerKeyRecovery("Five failed attempts. Feature authorization is locked.")
+                return
+            }
+            val input = EditText(this).apply {
+                hint = "10 letters"
+                setSingleLine(true)
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                transformationMethod = PasswordTransformationMethod.getInstance()
+                filters = arrayOf(InputFilter.LengthFilter(10))
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+                imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_DONE
+                contextMenuDisabled(this)
+            }
+            val box = LinearLayout(this).apply {
+                setPadding(dp(20), dp(8), dp(20), dp(4))
+                addView(input, LinearLayout.LayoutParams(-1, -2))
+            }
+            present(AlertDialog.Builder(this)
+                .setTitle("Authorize feature changes")
+                .setMessage("Enter your private upgrade key. It is verified on this device.")
+                .setView(box)
+                .setNegativeButton("Cancel", null)
+                .setNeutralButton("Forgot key") { _, _ -> input.text.clear(); offerKeyRecovery("Generate a replacement key? The previous key will stop working.") }
+                .setPositiveButton("Verify") { _, _ ->
+                    if (!unlocked || !resumed) { input.text.clear(); return@setPositiveButton }
+                    try {
+                        val ok = upgradeKey.verify(input.text.toString())
+                        input.text.clear()
+                        if (ok && upgradeKey.requiresActivation(appVersion)) confirmVersionActivation()
+                        else if (ok) showFeatureAuthorization()
+                        else reply("Upgrade key not accepted. Try again or recover your key.")
+                    } catch (_: Exception) {
+                        input.text.clear()
+                        reply("Upgrade key unavailable. Access denied.")
+                    }
+                }.create())
+        } catch (_: Exception) { reply("Upgrade authorization unavailable. Access denied.") }
+    }
+
+    private fun contextMenuDisabled(input: EditText) {
+        input.isLongClickable = false
+        input.setTextIsSelectable(false)
+    }
+
+    private fun offerKeyRecovery(description: String) {
+        present(AlertDialog.Builder(this)
+            .setTitle("Recover upgrade key")
+            .setMessage(description + "\n\nFresh Android authentication is required. The old key cannot be retrieved.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Verify & replace") { _, _ -> reauthenticate { generateUpgradeKey(true) } }
+            .create())
+    }
+
+    private fun generateUpgradeKey(rotate: Boolean) {
+        if (!unlocked || !resumed) return
+        try {
+            val key = upgradeKey.generate(rotate, appVersion)
+            present(AlertDialog.Builder(this)
+                .setTitle("Your private upgrade key")
+                .setMessage(key + "\n\nWrite this down somewhere secure. It is displayed only once. Never say it aloud, send it in a chat, or share it. You may generate a replacement after identity verification.")
+                .setPositiveButton("I have saved it") { _, _ -> if (unlocked && resumed) showAssistant() }
+                .create())
+        } catch (_: Exception) { reply("The upgrade key could not be generated. No features were changed.") }
+    }
+
+    private fun confirmVersionActivation() {
+        if (!unlocked || !resumed) return
+        present(AlertDialog.Builder(this)
+            .setTitle("Activate this version")
+            .setMessage("Your key was verified. Approve this installed version of FELRIA? Android handles APK signature validation; the key controls in-app activation.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Activate") { _, _ ->
+                if (unlocked && resumed) {
+                    try { upgradeKey.approveVersion(appVersion); showAssistant() }
+                    catch (_: Exception) { reply("Could not activate this version.") }
+                }
+            }.create())
+    }
+
+    private fun showFeatureAuthorization() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val enable = !KnowledgeJournal.enabled(this)
+        present(AlertDialog.Builder(this)
+            .setTitle("Upgrade authorization granted")
+            .setMessage(if (enable) "Enable automatic knowledge collection? FELRIA will request one random Wikipedia article extract roughly twice daily when unmetered internet and sufficient battery are available. Only public content, source and date are saved locally. No personal data is included, no cloud backup, and no model retraining. Android may delay scheduled work."
+                else "Disable automatic knowledge collection? Existing public knowledge remains in the local journal.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton(if (enable) "Enable learning" else "Disable learning") { _, _ ->
+                if (!unlocked || !resumed) return@setPositiveButton
+                try {
+                    if (KnowledgeJournal.configure(this, enable)) reply(if (enable) "Learning is enabled. I'll let you know when I find something new." else "Automatic learning is paused.")
+                    else reply("The learning schedule could not be set.")
+                } catch (_: Exception) { reply("The learning setting could not be changed.") }
+            }.create())
+    }
+
+    private fun showLearningJournal() {
+        if (!unlocked || !resumed || !versionApproved) return
+        try {
+            val entries = KnowledgeJournal.read(this)
+            val status = if (KnowledgeJournal.enabled(this)) "Automatic collection enabled." else "Automatic collection off. Enable it using your upgrade key."
+            val text = if (entries.isEmpty()) "Nothing collected yet." else entries.take(10).joinToString("\n\n") { entry ->
+                val date = DateFormat.getDateTimeInstance().format(Date(entry.getLong("retrievedAt")))
+                entry.getString("title") + "\n" + entry.getString("extract") + "\nWikipedia • " + date +
+                    "\n" + entry.getString("source") + "\n" + entry.getString("license")
+            }
+            val builder = AlertDialog.Builder(this)
+                .setTitle("What I learned")
+                .setMessage(status + "\n\n" + text + "\n\nPublic reference extracts are not independently verified or model training.")
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Clear journal") { _, _ ->
+                    present(AlertDialog.Builder(this)
+                        .setTitle("Delete collected knowledge?")
+                        .setMessage("Deletes stored public extracts, not private memories. Automatic learning, if enabled, may refill the journal.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Delete") { _, _ ->
+                            if (unlocked && resumed) {
+                                try { KnowledgeJournal.clear(this); reply("Learning journal cleared.") }
+                                catch (_: Exception) { reply("Could not clear the journal.") }
+                            }
+                        }.create())
+                }
+            if (KnowledgeJournal.enabled(this)) builder.setNegativeButton("Pause learning") { _, _ ->
+                if (unlocked && resumed) {
+                    try { KnowledgeJournal.configure(this, false); reply("Automatic learning paused.") }
+                    catch (_: Exception) { reply("Could not pause learning.") }
+                }
+            }
+            present(builder.create())
+            entries.firstOrNull()?.let { KnowledgeJournal.markRead(this, it.getLong("retrievedAt")) }
+        } catch (_: Exception) { reply("Learning journal unavailable.") }
+    }
+
+    private fun showVoiceOptions() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val engine = tts ?: return
+        val voices = engine.voices.orEmpty().filter { !it.isNetworkConnectionRequired }
+            .sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.language == Locale.getDefault().language }
+                .thenByDescending { it.quality }.thenBy { it.name })
+        if (voices.isEmpty()) { reply("No offline voices installed. You can add voices in Android text-to-speech settings."); return }
+        val names = voices.map { it.locale.displayName + " • " + it.name }.toTypedArray()
+        present(AlertDialog.Builder(this)
+            .setTitle("Choose FELRIA's voice")
+            .setItems(names) { _, index ->
+                if (unlocked && resumed) {
+                    val voice = voices[index]
+                    ttsReady = engine.setVoice(voice) == TextToSpeech.SUCCESS
+                    if (ttsReady) {
+                        voicePrefs.edit().putString("voice", voice.name).apply()
+                        reply("Hello! I'm FELRIA. It's lovely to hear from you. How can I help?")
+                    } else reply("This voice could not be selected.")
+                }
+            }.setNegativeButton("Cancel", null).create())
+    }
+
+    private fun securityCheck() {
+        if (!unlocked || !resumed || !versionApproved) return
         val locked = getSystemService(KeyguardManager::class.java).isDeviceSecure
         val patch = Build.VERSION.SECURITY_PATCH.ifBlank { "Unavailable" }
         val lockStatus = if (locked) "A secure screen lock is set." else "No secure screen lock detected. Configure one before saving sensitive data."
@@ -312,7 +547,7 @@ class MainActivity : Activity() {
     }
 
     private fun volume(direction: Int, message: String) {
-        if (!unlocked || !resumed) return
+        if (!unlocked || !resumed || !versionApproved) return
         val audio = getSystemService(AudioManager::class.java)
         try {
             audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
@@ -321,7 +556,7 @@ class MainActivity : Activity() {
     }
 
     private fun open(intent: Intent, message: String) {
-        if (!unlocked || !resumed) return
+        if (!unlocked || !resumed || !versionApproved) return
         try {
             startActivity(intent)
             reply(message)
@@ -371,6 +606,12 @@ class MainActivity : Activity() {
 
     private class VoiceCore(context: android.content.Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var blushing = false
+        fun blush() {
+            blushing = true
+            invalidate()
+            postDelayed({ blushing = false; invalidate() }, 3500L)
+        }
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val cx = width / 2f
@@ -379,11 +620,11 @@ class MainActivity : Activity() {
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 2f
             for (i in 0..3) {
-                paint.color = Color.argb(235 - i * 45, 109, 232, 255)
+                paint.color = if (blushing) Color.argb(235 - i * 45, 255, 143, 183) else Color.argb(235 - i * 45, 109, 232, 255)
                 canvas.drawCircle(cx, cy, radius * (0.52f + i * .16f), paint)
             }
             paint.strokeWidth = 3f
-            paint.color = Color.rgb(190, 247, 255)
+            paint.color = if (blushing) Color.rgb(255, 204, 223) else Color.rgb(190, 247, 255)
             val wave = android.graphics.Path()
             val points = floatArrayOf(0f, 0f, -.18f, .2f, -.44f, .42f, -.24f, .16f, 0f, 0f)
             points.forEachIndexed { index, value ->
