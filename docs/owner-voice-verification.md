@@ -20,6 +20,13 @@ AEVIS must not treat a shared wake word or a speech-to-text transcript as proof 
 5. Sensitive functions (memory access or export, changing permissions, account or financial actions, publishing, security changes, re-enrollment and destructive operations) require independent Android strong biometric or device-credential authentication and specific user confirmation as appropriate. Never treat voice alone as strong authentication.
 6. When riding, keep requests brief; defer tasks that require visual interaction or strong authentication until stationary. Never play distracting video.
 
+## Lock-screen invocation and unlock requests
+- Support the owner's "unlock my phone" command only after local speaker verification and through a supported lock-screen assistant invocation. Availability and background hotword operation must be tested on the target Android device.
+- Recognizing the owner's voice does not itself unlock a secured device. Request dismissal through Android's official KeyguardManager API from an eligible visible activity; Android determines whether the lock can be dismissed or its system credential prompt is required. The user must complete required fingerprint/device-credential authentication through Android.
+- Do not record, store, replay or enter the user's PIN, automate the lock-screen UI, request root, disable the lock, alter trusted-device security settings, or try to bypass Android security. No private data or privileged commands before the OS confirms unlock. Decline requests from unknown speakers; cancel requests when authentication fails.
+- On-device voice verification and the system credential prompt should not require internet when local components are installed. If verification is unavailable, deny the request.
+- Reference: https://developer.android.com/reference/android/app/KeyguardManager#requestDismissKeyguard(android.app.Activity,android.app.KeyguardManager.KeyguardDismissCallback)
+
 ## Testing and deployment
 Voice characteristics change and a bad microphone, noise, illness, whispering or Bluetooth audio can cause mismatches. We cannot promise all voice variations will match. Test false-accept and false-reject behavior with independently obtained and authorized data; include legitimate variations and playback/synthetic voice resistance. Keep thresholds validated and prefer rejection to unauthorized actions. Do not claim voice matching makes the assistant unhackable; recorded or synthetic voices may impersonate the owner. Strong Android authentication remains required for sensitive actions. Include a clear opt-out and protected reset path.
 
