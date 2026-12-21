@@ -119,9 +119,7 @@ class MainActivity : Activity() {
         window.setHideOverlayWindows(true)
         window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         window.decorView.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
-        window.statusBarColor = background
-        window.navigationBarColor = background
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        configureLegacyWindow()
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val engine = tts
@@ -139,6 +137,15 @@ class MainActivity : Activity() {
             }
         }
         showLocked()
+    }
+
+    // These window APIs are intentionally retained for the Android 12–14 target.
+    // They are deprecated in newer SDKs but supported on the Galaxy A23's OS.
+    @Suppress("DEPRECATION")
+    private fun configureLegacyWindow() {
+        window.statusBarColor = background
+        window.navigationBarColor = background
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
     }
 
     override fun onPostResume() {
