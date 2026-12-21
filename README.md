@@ -39,6 +39,13 @@ After Android authentication and version activation, Owner voice practice requir
 
 [Speech transition plan](docs/speech-transition.md): if a supported Wispr Flow transcription integration is configured and consented later, issue an expiring 30-day lease. Train and evaluate FELRIA's separate local speech components on permitted inputs; do not use Wispr Flow services or outputs to train another model. No active Wispr API integration, credentials, or live expiry exists in this release.
 
+## v0.6.0 — multilingual starter and online research
+- Typed starter aliases, greetings, jokes, explicitly stated moods, and selected commands in English, Hindi and Bengali. Unicode input is supported, but vocabulary and reasoning are limited. Language detection is based on script rather than general language understanding. Offline TTS selects a compatible installed voice; otherwise replies remain text. Voice input is still disabled pending owner speaker verification.
+- On-demand approved city temperature and daily min/max forecast from Open-Meteo, with a place-selection step and source/date. No location permission, no approximate IP-based city guess, no account or API key. Personal noncommercial use under provider terms.
+- On-demand attributed Wikipedia article extracts in English, Hindi or Bengali. For live sports, breaking news, other searches or forecasts not covered by direct connectors, open the user's browser search rather than claiming an answer. The source text is never interpreted as instructions.
+- If an explicit research request needs connectivity, Android's Internet panel allows the user to turn Wi-Fi or mobile data on. FELRIA cannot toggle internet silently on modern Android. A pending approved query expires after two minutes, is held only in memory, and may resume following connection restoration and authenticated app entry; no background private research or silent retries.
+- [Language and online research design](docs/language-and-research.md): full multilingual ASR, contextual multilingual dialogue, code-switching, speaker-specific prosody and probabilistic mood cues are future work. Do not treat voice tone as proof of someone's mental state.
+
 ## Next milestones
 1. Test the starter and authentication gate on the target phone before enabling further voice features.
 2. Implement optional local command routing and wake-word detection in a user-selected Android assistant service.

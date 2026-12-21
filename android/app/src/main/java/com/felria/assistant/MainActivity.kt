@@ -64,6 +64,10 @@ class MainActivity : Activity() {
     private var voiceCapture: VoicePracticeCapture? = null
     private var captureSerial = 0L
     private var pendingVoiceSample: ByteArray? = null
+    private var replyLanguage = TalkLanguage.EN
+    private var researchSerial = 0L
+    private var researchThread: Thread? = null
+    private var pendingResearch: Pair<ResearchRequest, Long>? = null
     private val practicePrompts = listOf(
         "Hey FELRIA, how are you today?",
         "Open YouTube and play my favorite song.",
@@ -118,6 +122,7 @@ class MainActivity : Activity() {
             firstPrompt = false
             window.decorView.post { if (resumed && !unlocked) requestOwnerAccess() }
         }
+        if (unlocked && versionApproved) window.decorView.post { resumePendingResearch() }
     }
 
     override fun onPause() {
@@ -125,6 +130,7 @@ class MainActivity : Activity() {
         pendingSuccessAt = null
         pendingAfterAuth = null
         cancelVoicePractice()
+        cancelResearch()
         if (unlocked) lockInterface()
         super.onPause()
     }
@@ -235,9 +241,11 @@ class MainActivity : Activity() {
         root.addView(actionButton("Upgrade key & features") { showUpgradeKey() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(actionButton("Choose voice") { showVoiceOptions() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(actionButton("Owner voice practice") { openVoicePractice() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
+        root.addView(actionButton("Online research") { showResearchTools() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(label("Try: Open YouTube · Volume down · Remember that …", 14f, muted),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
         setContentView(scroll)
+        window.decorView.post { resumePendingResearch() }
     }
 
     private fun showActivationScreen() {
@@ -270,9 +278,10 @@ class MainActivity : Activity() {
     private fun execute(raw: String) {
         if (!unlocked || !resumed || !versionApproved) return
         transcript.text = raw
-        val command = raw.lowercase(Locale.ROOT)
-            .replace(Regex("^\\s*(hey\\s+)?felria[\\s,!:.-]*"), "")
-            .trim()
+        replyLanguage = TalkLanguage.detect(raw)
+        val original = ConversationLanguage.canonical(raw)
+        val command = ConversationLanguage.resolve(original)
+        val l = replyLanguage
         when {
             command.startsWith("remember ") -> {
                 // Only an explicit save command writes memory; do not echo the note in a notification.
@@ -285,18 +294,33 @@ class MainActivity : Activity() {
             command in listOf("what did you learn", "what have you learned", "learning journal") -> showLearningJournal()
             command in listOf("upgrade", "upgrade key", "add features") -> showUpgradeKey()
             command in listOf("security check", "check security", "check my phone security") -> securityCheck()
+            command == "tell me a joke" || command == "tell a joke" -> reply(l.text(
+                "Why did the phone need glasses? It lost its contacts!",
+                "फ़ोन को चश्मे की ज़रूरत क्यों पड़ी? क्योंकि उसके कॉन्टैक्ट्स खो गए!",
+                "ফোনের চশমা লাগল কেন? কারণ সে তার কন্ট্যাক্ট হারিয়ে ফেলেছে!"))
+            command in listOf("i am happy", "i'm happy", "i am feeling happy") -> reply(l.text(
+                "I'm glad to hear that! What made your day good?",
+                "यह सुनकर अच्छा लगा! आज ऐसा क्या हुआ जिससे तुम खुश हो?",
+                "শুনে ভালো লাগল! আজ কী হয়েছে যে তুমি এত খুশি?"))
+            command in listOf("i am sad", "i'm sad", "i feel sad") -> reply(l.text(
+                "I'm sorry you're feeling that way. Would you like to tell me what's on your mind?",
+                "सुनकर दुख हुआ। क्या तुम बताना चाहोगे कि मन में क्या चल रहा है?",
+                "শুনে খারাপ লাগল। তুমি চাইলে আমাকে বলতে পারো তোমার মনে কী চলছে।"))
+            ConversationLanguage.weather(original) -> researchInput(ResearchKind.CITY, l)
+            ConversationLanguage.webTopic(original) -> askResearch(ResearchRequest(ResearchKind.WEB, original, l))
+            ConversationLanguage.wikiTopic(original) -> askResearch(ResearchRequest(ResearchKind.WIKIPEDIA, ConversationLanguage.wikiQuery(original), l))
             command in listOf("open youtube", "launch youtube") -> {
                 val intent = packageManager.getLaunchIntentForPackage("com.google.android.youtube")
                     ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/"))
-                open(intent, "Opening YouTube.")
+                open(intent, l.text("Opening YouTube.", "यूट्यूब खोल रही हूँ।", "ইউটিউব খুলছি।"))
             }
             command in listOf("open bluetooth settings", "bluetooth settings") ->
-                open(Intent(Settings.ACTION_BLUETOOTH_SETTINGS), "Opening Bluetooth settings.")
+                open(Intent(Settings.ACTION_BLUETOOTH_SETTINGS), l.text("Opening Bluetooth settings.", "ब्लूटूथ सेटिंग्स खोल रही हूँ।", "ব্লুটুথ সেটিংস খুলছি।"))
             command in listOf("open settings", "phone settings") ->
-                open(Intent(Settings.ACTION_SETTINGS), "Opening Settings.")
-            command in listOf("volume up", "increase volume") -> volume(AudioManager.ADJUST_RAISE, "Volume increased.")
-            command in listOf("volume down", "decrease volume") -> volume(AudioManager.ADJUST_LOWER, "Volume decreased.")
-            command in listOf("mute music", "mute media") -> volume(AudioManager.ADJUST_MUTE, "Media muted.")
+                open(Intent(Settings.ACTION_SETTINGS), l.text("Opening Settings.", "सेटिंग्स खोल रही हूँ।", "সেটিংস খুলছি।"))
+            command in listOf("volume up", "increase volume") -> volume(AudioManager.ADJUST_RAISE, l.text("Volume increased.", "आवाज़ बढ़ा दी।", "ভলিউম বাড়িয়ে দিলাম।"))
+            command in listOf("volume down", "decrease volume") -> volume(AudioManager.ADJUST_LOWER, l.text("Volume decreased.", "आवाज़ कम कर दी।", "ভলিউম কমিয়ে দিলাম।"))
+            command in listOf("mute music", "mute media") -> volume(AudioManager.ADJUST_MUTE, l.text("Media muted.", "मीडिया म्यूट कर दिया।", "মিডিয়া মিউট করে দিলাম।"))
             command in listOf("unmute music", "unmute media") -> volume(AudioManager.ADJUST_UNMUTE, "Media unmuted.")
             command.startsWith("call ") || command.startsWith("dial ") -> {
                 val input = command.substringAfter(' ').trim()
@@ -306,13 +330,214 @@ class MainActivity : Activity() {
                     open(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)), "Opening the dialer. Confirm the number to call.")
                 } else reply("Contact name lookup isn't enabled yet. You can say a phone number.")
             }
-            command in listOf("hello", "hi", "hey", "who are you") -> reply("Hi! I am FELRIA, your personal assistant. How can I help today?")
+            command in listOf("hello", "hi", "hey", "who are you") -> reply(l.text(
+                "Hi! I am FELRIA, your personal assistant. How can I help today?",
+                "नमस्ते! मैं FELRIA हूँ। आज मैं तुम्हारी क्या मदद कर सकती हूँ?",
+                "হ্যালো! আমি FELRIA। আজ তোমাকে কীভাবে সাহায্য করতে পারি?"))
             command in listOf("thank you", "thanks", "thanks felria") -> {
-                reply("You’re welcome! That was kind of you.")
+                reply(l.text("You're welcome! That was kind of you.", "कोई बात नहीं! बहुत प्यारा लगा।", "স্বাগতম! তোমার কথাটা খুব ভালো লাগল।"))
                 if (::voiceCore.isInitialized) voiceCore.blush()
             }
-            else -> reply("That command isn't available yet. Try opening YouTube or asking me to adjust media volume.")
+            else -> reply(l.text("I don't understand that command yet. Try a greeting, weather, a Wikipedia lookup, or opening YouTube.",
+                "मैं अभी यह बात नहीं समझ पा रही हूँ। मौसम, विकिपीडिया या यूट्यूब के बारे में पूछकर देखो।",
+                "এই কথাটি এখনো বুঝতে পারছি না। আবহাওয়া, উইকিপিডিয়া বা ইউটিউব খুলতে বলতে পারো।"))
         }
+    }
+
+    private fun showResearchTools() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val l = replyLanguage
+        present(AlertDialog.Builder(this)
+            .setTitle("Online research")
+            .setItems(arrayOf("Weather by city", "Wikipedia reference", "Live web search (browser)")) { _, i ->
+                if (unlocked && resumed && versionApproved) researchInput(
+                    listOf(ResearchKind.CITY, ResearchKind.WIKIPEDIA, ResearchKind.WEB)[i], l)
+            }.setNegativeButton("Cancel", null).create())
+    }
+
+    private fun researchInput(kind: ResearchKind, lang: TalkLanguage) {
+        if (!unlocked || !resumed || !versionApproved) return
+        val input = EditText(this).apply {
+            hint = if (kind == ResearchKind.CITY) lang.text("City name", "शहर का नाम", "শহরের নাম") else lang.text("Your question", "तुम्हारा सवाल", "তোমার প্রশ্ন")
+            setSingleLine(true)
+            filters = arrayOf(InputFilter.LengthFilter(180))
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+        val container = LinearLayout(this).apply {
+            setPadding(dp(18), dp(8), dp(18), dp(4))
+            addView(input, LinearLayout.LayoutParams(-1, -2))
+        }
+        present(AlertDialog.Builder(this)
+            .setTitle(if (kind == ResearchKind.CITY) lang.text("Which city?", "कौन-सा शहर?", "কোন শহর?") else lang.text("What should I search?", "मैं क्या खोजूँ?", "আমি কী খুঁজব?"))
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Continue") { _, _ ->
+                val query = input.text.toString().trim()
+                input.text.clear()
+                if (query.isNotBlank() && unlocked && resumed && versionApproved) {
+                    val detected = TalkLanguage.detect(query)
+                    val use = if (detected == TalkLanguage.EN) lang else detected
+                    askResearch(ResearchRequest(kind, query, use))
+                }
+            }.create())
+    }
+
+    private fun askResearch(request: ResearchRequest) {
+        if (!unlocked || !resumed || !versionApproved || request.query.isBlank() || request.query.length > 180) return
+        val provider = when (request.kind) {
+            ResearchKind.CITY, ResearchKind.WEATHER -> "Open-Meteo"
+            ResearchKind.WIKIPEDIA -> "Wikipedia"
+            ResearchKind.WEB -> "Google Search in your browser"
+        }
+        val l = request.language
+        present(AlertDialog.Builder(this)
+            .setTitle(l.text("Internet lookup", "इंटरनेट पर खोज", "ইন্টারনেটে অনুসন্ধান"))
+            .setMessage(l.text("Send this query to ", "यह सवाल भेजें: ", "এই প্রশ্নটি পাঠানো হবে: ") +
+                provider + "?\n\n" + request.query + "\n\n" +
+                l.text("Only this query will be sent. Don't include private information.",
+                    "सिर्फ़ यह सवाल भेजा जाएगा। निजी जानकारी साझा न करें।",
+                    "শুধু এই প্রশ্নটি পাঠানো হবে। ব্যক্তিগত তথ্য দেবেন না।"))
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton(l.text("Search", "खोजो", "খুঁজে দেখো")) { _, _ -> performResearch(request) }
+            .create())
+    }
+
+    private fun showInternetNeeded(request: ResearchRequest) {
+        if (!unlocked || !resumed || !versionApproved) return
+        val l = request.language
+        present(AlertDialog.Builder(this)
+            .setTitle(l.text("Internet connection needed", "इंटरनेट चाहिए", "ইন্টারনেট সংযোগ প্রয়োজন"))
+            .setMessage(l.text("I need a connection for current information. Turn on Wi-Fi or mobile data in Android's Internet controls, then return. I'll retry this approved query after you verify access.",
+                "ताज़ा जानकारी के लिए इंटरनेट चाहिए। Android के इंटरनेट नियंत्रण में Wi-Fi या मोबाइल डेटा चालू करो, फिर लौटो। पहचान की पुष्टि के बाद मैं दोबारा खोजूँगी।",
+                "নতুন তথ্যের জন্য ইন্টারনেট দরকার। Android-এর ইন্টারনেট নিয়ন্ত্রণ থেকে Wi-Fi বা মোবাইল ডেটা চালু করে ফিরে এসো। পরিচয় যাচাই করার পরে আবার খুঁজব।"))
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton(l.text("Open Internet controls", "इंटरनेट सेटिंग खोलो", "ইন্টারনেট সেটিংস খোলো")) { _, _ ->
+                if (!unlocked || !resumed || !versionApproved) return@setPositiveButton
+                val expires = SystemClock.elapsedRealtime() + 120000L
+                val entry = Pair(request, expires)
+                pendingResearch = entry
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    if (pendingResearch === entry) pendingResearch = null
+                }, 120000L)
+                try { startActivityForResult(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY), 904) }
+                catch (_: Exception) {
+                    try { startActivityForResult(Intent(Settings.ACTION_WIRELESS_SETTINGS), 904) }
+                    catch (_: Exception) { pendingResearch = null; reply("Open Internet settings manually and try again.") }
+                }
+            }.create())
+    }
+
+    @Deprecated("Used for the Android Internet settings panel only.")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 904 && resumed && unlocked && versionApproved) resumePendingResearch()
+    }
+
+    private fun resumePendingResearch() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val pending = pendingResearch ?: return
+        pendingResearch = null
+        if (SystemClock.elapsedRealtime() > pending.second) return
+        if (LiveResearch.network(this) == null) {
+            val l = pending.first.language
+            reply(l.text("Still offline. Try again when connected.", "इंटरनेट अभी भी बंद है। जुड़ने के बाद फिर कोशिश करो।", "এখনও ইন্টারনেট নেই। সংযোগ হলে আবার চেষ্টা করো।"))
+            return
+        }
+        performResearch(pending.first)
+    }
+
+    private fun cancelResearch() {
+        researchSerial++
+        researchThread?.interrupt()
+        researchThread = null
+    }
+
+    private fun performResearch(request: ResearchRequest) {
+        if (!unlocked || !resumed || !versionApproved) return
+        val network = LiveResearch.network(this)
+        if (network == null) { showInternetNeeded(request); return }
+        val l = request.language
+        if (request.kind == ResearchKind.WEB) {
+            val uri = Uri.parse("https://www.google.com/search").buildUpon().appendQueryParameter("q", request.query).build()
+            open(Intent(Intent.ACTION_VIEW, uri), l.text("Opening current search results in your browser.", "ताज़ा खोज परिणाम ब्राउज़र में खोल रही हूँ।", "ব্রাউজারে বর্তমান অনুসন্ধানের ফলাফল খুলছি।"))
+            return
+        }
+        cancelResearch()
+        val serial = ++researchSerial
+        response.text = l.text("Looking that up…", "खोज रही हूँ…", "খুঁজে দেখছি…")
+        val worker = Thread {
+            try {
+                val result: Any? = when (request.kind) {
+                    ResearchKind.CITY -> LiveResearch.places(network, request)
+                    ResearchKind.WEATHER -> LiveResearch.weather(network, requireNotNull(request.place))
+                    ResearchKind.WIKIPEDIA -> LiveResearch.wiki(network, request)
+                    ResearchKind.WEB -> null
+                }
+                runOnUiThread {
+                    if (serial != researchSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) return@runOnUiThread
+                    researchThread = null
+                    when (request.kind) {
+                        ResearchKind.CITY -> {
+                            @Suppress("UNCHECKED_CAST")
+                            showPlaceChoices((result as? List<ResearchPlace>).orEmpty(), l)
+                        }
+                        ResearchKind.WEATHER -> showWeatherResult(result as WeatherResult, l)
+                        ResearchKind.WIKIPEDIA -> showWikiResult(result as? ReferenceResult, l)
+                        else -> Unit
+                    }
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    if (serial == researchSerial && unlocked && resumed && versionApproved) {
+                        researchThread = null
+                        reply(l.text("I couldn't reach the source. I won't invent an answer. Please try again.",
+                            "स्रोत से जानकारी नहीं मिल सकी। मैं अनुमान नहीं लगाऊँगी। फिर कोशिश करो।",
+                            "তথ্যের উৎসে পৌঁছাতে পারিনি। আন্দাজ করে বলব না। আবার চেষ্টা করো।"))
+                    }
+                }
+            }
+        }
+        researchThread = worker
+        worker.start()
+    }
+
+    private fun showPlaceChoices(places: List<ResearchPlace>, l: TalkLanguage) {
+        if (places.isEmpty()) { reply(l.text("I couldn't find that city. Try a nearby city or English spelling.", "वह शहर नहीं मिला। पास का शहर या अंग्रेज़ी नाम लिखो।", "শহরটি খুঁজে পাইনি। কাছের শহর বা ইংরেজি নাম লিখে চেষ্টা করো।")); return }
+        present(AlertDialog.Builder(this)
+            .setTitle(l.text("Select your city", "अपना शहर चुनो", "শহর নির্বাচন করো"))
+            .setItems(places.map { it.display }.toTypedArray()) { _, index ->
+                val place = places[index]
+                if (unlocked && resumed && versionApproved) performResearch(ResearchRequest(ResearchKind.WEATHER, place.display, l, place))
+            }.setNegativeButton("Cancel", null).create())
+    }
+
+    private fun showWeatherResult(result: WeatherResult, l: TalkLanguage) {
+        val now = String.format(Locale.US, "%.1f", result.current)
+        val low = String.format(Locale.US, "%.1f", result.low)
+        val high = String.format(Locale.US, "%.1f", result.high)
+        val message = l.text(
+            "In ${result.place.display}, it's currently $now°C. Today's forecast is between $low°C and $high°C.",
+            "${result.place.display} में अभी तापमान $now°C है। आज का अनुमान $low°C से $high°C तक है।",
+            "${result.place.display}-এ এখন তাপমাত্রা $now°C। আজ $low°C থেকে $high°C থাকার পূর্বাভাস।")
+        reply(message)
+        present(AlertDialog.Builder(this)
+            .setTitle(l.text("Today's temperature", "आज का तापमान", "আজকের তাপমাত্রা"))
+            .setMessage(message + "\n\nLocal time: " + result.time + "\nForecast date: " + result.day +
+                "\nSource: Open-Meteo • https://open-meteo.com/ • CC BY 4.0. Forecasts are estimates.")
+            .setPositiveButton("Close", null).create())
+    }
+
+    private fun showWikiResult(result: ReferenceResult?, l: TalkLanguage) {
+        if (result == null) { reply(l.text("I couldn't find a reference. Try a different topic.", "जानकारी नहीं मिली। दूसरा विषय आज़माओ।", "তথ্য খুঁজে পাইনি। অন্য বিষয় চেষ্টা করো।")); return }
+        reply(result.title + ". " + result.extract)
+        present(AlertDialog.Builder(this)
+            .setTitle(result.title)
+            .setMessage(result.extract + "\n\nWikipedia reference (not independently verified):\n" + result.source +
+                "\nCC BY-SA 4.0; see article and history for attribution.")
+            .setNegativeButton("Close", null)
+            .setPositiveButton("Open source") { _, _ -> open(Intent(Intent.ACTION_VIEW, Uri.parse(result.source)), "Opening the reference.") }
+            .create())
     }
 
     private fun confirmMemory(note: String) {
@@ -537,7 +762,13 @@ class MainActivity : Activity() {
                     ttsReady = engine.setVoice(voice) == TextToSpeech.SUCCESS
                     if (ttsReady) {
                         voicePrefs.edit().putString("voice", voice.name).apply()
-                        reply("Hello! I'm FELRIA. It's lovely to hear from you. How can I help?")
+                        val sample = when (voice.locale.language) {
+                            "hi" -> "नमस्ते! मैं FELRIA हूँ। तुमसे बात करके खुशी हुई।"
+                            "bn" -> "হ্যালো! আমি FELRIA। তোমার সঙ্গে কথা বলে ভালো লাগছে।"
+                            "en" -> "Hello! I'm FELRIA. It's lovely to hear from you."
+                            else -> null
+                        }
+                        if (sample != null) reply(sample) else response.text = "Voice selected. This voice will be used when matching-language replies are supported."
                     } else reply("This voice could not be selected.")
                 }
             }.setNegativeButton("Cancel", null).create())
@@ -705,7 +936,17 @@ class MainActivity : Activity() {
     private fun reply(message: String) {
         if (!unlocked || !resumed) return
         response.text = message
-        if (ttsReady) tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "felria-reply")
+        val engine = tts ?: return
+        try {
+            val language = TalkLanguage.detect(message)
+            val preferred = voicePrefs.getString("voice", null)
+            val supported = engine.voices.orEmpty().filter { !it.isNetworkConnectionRequired && it.locale.language == language.code }
+            val voice = supported.firstOrNull { it.name == preferred } ?: supported.maxByOrNull { it.quality }
+            if (voice != null && engine.setVoice(voice) == TextToSpeech.SUCCESS) {
+                ttsReady = true
+                engine.speak(message, TextToSpeech.QUEUE_FLUSH, null, "felria-reply")
+            } else engine.stop()
+        } catch (_: RuntimeException) { /* Text remains visible if local TTS is unavailable. */ }
     }
 
     private fun actionButton(text: String, action: () -> Unit) = Button(this).apply {
@@ -735,6 +976,8 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         cancelVoicePractice()
+        cancelResearch()
+        pendingResearch = null
         ownerAccess.cancel()
         activeDialog?.dismiss()
         tts?.stop()

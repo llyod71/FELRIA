@@ -1,0 +1,101 @@
+package com.felria.assistant
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.URL
+import java.net.URLEncoder
+import javax.net.ssl.HttpsURLConnection
+
+internal data class ResearchPlace(val name: String, val region: String, val country: String,
+    val lat: Double, val lon: Double) {
+    val display: String get() = listOf(name, region, country).filter { it.isNotBlank() }.distinct().joinToString(", ")
+}
+internal data class WeatherResult(val place: ResearchPlace, val time: String, val day: String,
+    val current: Double, val low: Double, val high: Double)
+internal data class ReferenceResult(val title: String, val extract: String, val source: String)
+
+internal enum class ResearchKind { WIKIPEDIA, WEB, CITY, WEATHER }
+internal data class ResearchRequest(val kind: ResearchKind, val query: String, val language: TalkLanguage,
+    val place: ResearchPlace? = null)
+
+/** Bounded, fixed-provider, foreground research. No user profile, memories or command execution. */
+internal object LiveResearch {
+    fun network(context: Context): Network? {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val active = cm.activeNetwork ?: return null
+        val caps = cm.getNetworkCapabilities(active) ?: return null
+        return if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) active else null
+    }
+
+    private fun encode(s: String) = URLEncoder.encode(s, "UTF-8")
+
+    private fun get(network: Network, url: String): JSONObject {
+        val connection = network.openConnection(URL(url)) as HttpsURLConnection
+        connection.connectTimeout = 10000
+        connection.readTimeout = 12000
+        connection.instanceFollowRedirects = false
+        connection.requestMethod = "GET"
+        connection.setRequestProperty("Accept", "application/json")
+        connection.setRequestProperty("User-Agent", "FELRIA/0.6.0 (https://github.com/llyod71/FELRIA)")
+        try {
+            check(connection.responseCode == 200)
+            val bytes = ByteArrayOutputStream()
+            connection.inputStream.use { input ->
+                val buf = ByteArray(4096)
+                while (true) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                    val n = input.read(buf)
+                    if (n == -1) break
+                    check(bytes.size() + n <= 128 * 1024)
+                    bytes.write(buf, 0, n)
+                }
+            }
+            return JSONObject(bytes.toString("UTF-8"))
+        } finally { connection.disconnect() }
+    }
+
+    fun places(network: Network, req: ResearchRequest): List<ResearchPlace> {
+        val data = get(network, "https://geocoding-api.open-meteo.com/v1/search?name=" +
+            encode(req.query) + "&count=5&language=" + req.language.code + "&format=json")
+        val places = data.optJSONArray("results") ?: return emptyList()
+        return (0 until places.length()).mapNotNull { i ->
+            val x = places.getJSONObject(i)
+            val lat = x.optDouble("latitude")
+            val lon = x.optDouble("longitude")
+            if (lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0)
+                ResearchPlace(x.getString("name"), x.optString("admin1"), x.optString("country"), lat, lon)
+            else null
+        }.take(5)
+    }
+
+    fun weather(network: Network, place: ResearchPlace): WeatherResult {
+        val data = get(network, "https://api.open-meteo.com/v1/forecast?latitude=" + place.lat +
+            "&longitude=" + place.lon + "&current=temperature_2m&daily=temperature_2m_max%2Ctemperature_2m_min" +
+            "&timezone=auto&forecast_days=1")
+        val now = data.getJSONObject("current")
+        val day = data.getJSONObject("daily")
+        val current = now.getDouble("temperature_2m")
+        val low = day.getJSONArray("temperature_2m_min").getDouble(0)
+        val high = day.getJSONArray("temperature_2m_max").getDouble(0)
+        check(current.isFinite() && low.isFinite() && high.isFinite())
+        return WeatherResult(place, now.getString("time"), day.getJSONArray("time").getString(0), current, low, high)
+    }
+
+    fun wiki(network: Network, req: ResearchRequest): ReferenceResult? {
+        val host = req.language.code + ".wikipedia.org"
+        val data = get(network, "https://" + host + "/w/api.php?action=query&generator=search&gsrnamespace=0&gsrlimit=1&gsrsearch=" +
+            encode(req.query) + "&prop=extracts%7Cinfo&exintro=1&explaintext=1&exchars=700&format=json&formatversion=2")
+        val array = data.optJSONObject("query")?.optJSONArray("pages") ?: return null
+        if (array.length() == 0) return null
+        val page = array.getJSONObject(0)
+        val rev = page.optLong("lastrevid")
+        val extract = page.optString("extract").trim().take(700)
+        if (rev <= 0 || extract.isBlank()) return null
+        return ReferenceResult(page.getString("title").take(180), extract, "https://" + host + "/w/index.php?oldid=" + rev)
+    }
+}
