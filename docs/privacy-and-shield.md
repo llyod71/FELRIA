@@ -1,0 +1,29 @@
+# AEVIS privacy and Shield
+
+## Local-first data
+- Use no-backup app-internal storage for private records and Android Keystore-backed authenticated encryption. Explicit notes are the initial local-memory feature; do not log everything said or capture raw call audio.
+- Disable automatic cloud backup and device-transfer backup through app configuration. Provide user-controlled deletion. No automatic cloud upload, account, or remote database required.
+- Until an independent speech engine is built, the installed system recognizer may process voice remotely. Warn before starting it; prefer offline recognition where supported. For sensitive note entry use typed input. Never send private memory to a third-party AI by default.
+- Optional web research uses permitted services, with clear disclosure and only necessary query data; no private conversation sync or sending contact lists, call contents, or credentials.
+- Model inference should increasingly run locally. If resource-intensive nonpersonal model training is needed on external compute, it must be an opt-in process with clear data and cost limits; personal memory stays local. Uninstalling the app or losing the phone may mean losing notes and model files. Future optional encrypted local export must be user-initiated.
+
+## Initial hardening
+The starter now has cleartext-denial network settings, backup exclusions, explicit local memory consent and an encrypted memory vault. No INTERNET permission is declared yet. Installed recognizer engines and applications launched by AEVIS have their own behavior. TTS selects an advertised offline voice only; if no suitable offline voice is installed, replies are displayed as text.
+
+## Threat monitoring: phased defensive scope
+- Initial check: report whether a secure screen lock is configured and the installed security patch date. These checks do NOT establish that the device is uncompromised.
+- Future: check accessible security indicators, app permission changes where the OS permits, known suspicious links supplied by the user and supported integrity signals. Distinguish evidence, suspicion and unknown status. Show concrete recommended actions and avoid false claims.
+- Use system security settings and Play Protect workflows rather than bypassing Android restrictions. Only request the least necessary permissions. Do not scan other apps' private storage, intercept encrypted traffic, monitor people without consent, root the phone, or evade Android security.
+- Ask before disabling or uninstalling apps, revoking permissions, changing security settings, or taking destructive actions. Explain the issue and offer a system-supported path to remediation.
+- Prevent untrusted web content and AI model output from directly executing Android actions. Validate action parameters, use allowlists and require confirmation for high-impact operations. Deny sensitive access by default.
+- Release builds must use controlled signing credentials, dependency review, secure update verification, security tests and rollback. Never commit private signing keys or personal memory to GitHub.
+- No claim of perfect protection. Standard apps cannot predict every attack, audit the entire OS, or guarantee removal of all malware. Maintain Android updates and Google Play Protect.
+
+References:
+- https://developer.android.com/privacy-and-security/keystore
+- https://developer.android.com/privacy-and-security/security-best-practices
+- https://developer.android.com/identity/data/autobackup
+- https://developer.android.com/training/package-visibility
+- https://support.google.com/android/answer/2812853
+
+Status: Initial hardening and encrypted note storage are source-code changes; test APK and device validation are required. Advanced threat detection is future work.

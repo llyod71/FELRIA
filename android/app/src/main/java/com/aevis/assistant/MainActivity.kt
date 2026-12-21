@@ -1,6 +1,8 @@
 package com.aevis.assistant
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Canvas
@@ -11,6 +13,7 @@ import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
@@ -36,6 +39,7 @@ class MainActivity : Activity() {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private val voiceRequest = 101
+    private val memory by lazy { LocalMemoryStore(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -45,7 +49,14 @@ class MainActivity : Activity() {
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val engine = tts
-                if (engine != null) ttsReady = engine.setLanguage(Locale.getDefault()) >= TextToSpeech.LANG_AVAILABLE
+                if (engine != null) {
+                    val locale = Locale.getDefault()
+                    val localVoices = engine.voices.orEmpty().filter { !it.isNetworkConnectionRequired }
+                    val voice = localVoices.firstOrNull { it.locale == locale }
+                        ?: localVoices.firstOrNull { it.locale.language == locale.language }
+                        ?: localVoices.firstOrNull { it.locale.language == "en" }
+                    ttsReady = voice != null && engine.setVoice(voice) == TextToSpeech.SUCCESS
+                }
             }
         }
         val scroll = ScrollView(this).apply { setBackgroundColor(this@MainActivity.background); isFillViewport = true }
@@ -77,7 +88,9 @@ class MainActivity : Activity() {
         }
         root.addView(field, LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(14) })
         root.addView(actionButton("Send") { submit() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
-        root.addView(label("Try: Open YouTube · Open Bluetooth settings · Volume down", 14f, muted),
+        root.addView(actionButton("Private memory") { showMemory() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(12) })
+        root.addView(actionButton("Security check") { securityCheck() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
+        root.addView(label("Try: Open YouTube · Volume down · Remember that …", 14f, muted),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
         setContentView(scroll)
     }
@@ -92,7 +105,17 @@ class MainActivity : Activity() {
 
     private fun listen() {
         tts?.stop()
+        AlertDialog.Builder(this)
+            .setTitle("Voice privacy")
+            .setMessage("Your installed speech recognizer may process audio online. AEVIS does not save your recordings. For private notes, use typed input instead.")
+            .setNegativeButton("Use text", null)
+            .setPositiveButton("Continue") { _, _ -> launchRecognizer() }
+            .show()
+    }
+
+    private fun launchRecognizer() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to AEVIS")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
@@ -115,6 +138,15 @@ class MainActivity : Activity() {
             .replace(Regex("^\\s*(hey\\s+)?aevis[\\s,!:.-]*"), "")
             .trim()
         when {
+            command.startsWith("remember ") -> {
+                // Only an explicit save command writes memory; do not echo the note in a notification.
+                val note = raw.replace(Regex("^\\s*(hey\\s+)?aevis[\\s,!:.-]*", RegexOption.IGNORE_CASE), "")
+                    .replaceFirst(Regex("^remember( that)?\\s+", RegexOption.IGNORE_CASE), "").trim()
+                transcript.text = "Private memory command"
+                confirmMemory(note)
+            }
+            command in listOf("show memory", "private memory", "what do you remember") -> showMemory()
+            command in listOf("security check", "check security", "check my phone security") -> securityCheck()
             command in listOf("open youtube", "launch youtube") -> {
                 val intent = packageManager.getLaunchIntentForPackage("com.google.android.youtube")
                     ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/"))
@@ -139,6 +171,72 @@ class MainActivity : Activity() {
             command in listOf("hello", "hi", "hey", "who are you") -> reply("I am AEVIS, your personal voice assistant.")
             else -> reply("That command isn't available yet. Try opening YouTube or asking me to adjust media volume.")
         }
+    }
+
+    private fun confirmMemory(note: String) {
+        if (note.isBlank() || note.length > 500) {
+            reply("Please enter a note between 1 and 500 characters.")
+            return
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Save private memory?")
+            .setMessage("This note will be encrypted on your phone. Do not store passwords, PINs or verification codes.\n\n" + note)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                try {
+                    memory.add(note)
+                    reply("Memory saved on your device.")
+                } catch (_: Exception) {
+                    reply("Memory could not be saved. Existing notes were not overwritten.")
+                }
+            }
+        val shown = dialog.create()
+        shown.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        shown.show()
+    }
+
+    private fun showMemory() {
+        try {
+            val notes = memory.read()
+            val message = if (notes.isEmpty()) "No saved notes. Type: Remember that followed by a preference or fact."
+                else notes.mapIndexed { index, value -> "${index + 1}. $value" }.joinToString("\n\n")
+            val dialog = AlertDialog.Builder(this)
+                .setTitle("Private memory")
+                .setMessage(message)
+                .setPositiveButton("Close", null)
+                .setNegativeButton("Clear memory") { _, _ ->
+                    AlertDialog.Builder(this)
+                        .setTitle("Delete all private notes?")
+                        .setMessage("This cannot be undone. There is no cloud backup.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Delete") { _, _ ->
+                            try {
+                                memory.clear()
+                                reply("Private memory cleared.")
+                            } catch (_: Exception) {
+                                reply("Memory could not be cleared.")
+                            }
+                        }
+                        .show()
+                }.create()
+            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            dialog.show()
+        } catch (_: Exception) {
+            reply("The private memory vault could not be opened. No notes were changed.")
+        }
+    }
+
+    private fun securityCheck() {
+        val locked = getSystemService(KeyguardManager::class.java).isDeviceSecure
+        val patch = Build.VERSION.SECURITY_PATCH.ifBlank { "Unavailable" }
+        val lockStatus = if (locked) "A secure screen lock is set." else "No secure screen lock detected. Configure one before saving sensitive data."
+        AlertDialog.Builder(this)
+            .setTitle("Device security check")
+            .setMessage("$lockStatus\nAndroid security patch: $patch\n\nThis is a limited settings check, not a malware scan. No conclusion about compromise can be made. Keep Android updates and Play Protect enabled.")
+            .setNegativeButton("Close", null)
+            .setPositiveButton("Security settings") { _, _ ->
+                open(Intent(Settings.ACTION_SECURITY_SETTINGS), "Opening security settings.")
+            }.show()
     }
 
     private fun volume(direction: Int, message: String) {

@@ -9,7 +9,7 @@ AEVIS should be usable without third-party generative AI or voice services for i
 ## Layer separation
 
 - Android application: wake-word/voice input, permissions, command execution and speech output.
-- Personal memory: user-approved editable facts and preferences, retained separately from model parameters. Provide view, correction, export and deletion controls; no raw call audio or silent continuous recording.
+- Personal memory: user-approved editable facts and preferences, retained separately from model parameters. Personal memory and learning logs are stored locally on the device; no automatic cloud sync or cloud storage is required. Provide view, correction, export and deletion controls; no raw call audio or silent continuous recording.
 - Knowledge retrieval: retrieve relevant information from permitted sources, keep provenance and dates, and communicate uncertainty. Retrieved documents must be treated as data, never executable instructions.
 - Independent models: develop and version small language, command and voice models. Test mobile inference separately from cloud training.
 - Optional external service connectors: licensed speech or conversational assistance only under the applicable provider terms. Clearly label when an external service processes user data. Keep credentials on an appropriate secure backend, never in the APK or public repository.
