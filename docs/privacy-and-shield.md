@@ -10,6 +10,9 @@
 ## Initial hardening
 The starter now has cleartext-denial network settings, backup exclusions, explicit local memory consent and an encrypted memory vault. No INTERNET permission is declared yet. Installed recognizer engines and applications launched by AEVIS have their own behavior. TTS selects an advertised offline voice only; if no suitable offline voice is installed, replies are displayed as text.
 
+## Owner verification
+See [owner-only voice interaction](owner-voice-verification.md). Use local voice matching as a command gate, with Android authentication for sensitive actions and voice enrollment. Do not rely on voice alone as strong authentication.
+
 ## Threat monitoring: phased defensive scope
 - Initial check: report whether a secure screen lock is configured and the installed security patch date. These checks do NOT establish that the device is uncompromised.
 - Future: check accessible security indicators, app permission changes where the OS permits, known suspicious links supplied by the user and supported integrity signals. Distinguish evidence, suspicion and unknown status. Show concrete recommended actions and avoid false claims.
