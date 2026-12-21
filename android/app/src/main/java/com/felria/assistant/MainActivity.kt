@@ -14,6 +14,13 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.net.Uri
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.app.role.RoleManager
 import android.os.Bundle
 import android.os.Build
 import android.os.SystemClock
@@ -67,7 +74,11 @@ class MainActivity : Activity() {
     private var replyLanguage = TalkLanguage.EN
     private var researchSerial = 0L
     private var researchThread: Thread? = null
-    private var pendingResearch: Pair<ResearchRequest, Long>? = null
+    private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
+    private var waitingDialog: AlertDialog? = null
+    private var staleConfirmation: PendingResearchQueue.Entry? = null
+    private lateinit var cancelWaitingButton: Button
+    private val connectivityManager by lazy { getSystemService(ConnectivityManager::class.java) }
     private val practicePrompts = listOf(
         "Hey FELRIA, how are you today?",
         "Open YouTube and play my favorite song.",
@@ -131,6 +142,9 @@ class MainActivity : Activity() {
         pendingAfterAuth = null
         cancelVoicePractice()
         cancelResearch()
+        stopWatchingConnectivity()
+        staleConfirmation = null
+        waitingDialog = null
         if (unlocked) lockInterface()
         super.onPause()
     }
@@ -204,6 +218,7 @@ class MainActivity : Activity() {
             showActivationScreen()
             return
         }
+        try { KnowledgeJournal.ensureLowPowerSchedule(this) } catch (_: Exception) {}
         val scroll = ScrollView(this).apply { setBackgroundColor(this@MainActivity.background); isFillViewport = true }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -242,6 +257,10 @@ class MainActivity : Activity() {
         root.addView(actionButton("Choose voice") { showVoiceOptions() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(actionButton("Owner voice practice") { openVoicePractice() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(actionButton("Online research") { showResearchTools() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
+        cancelWaitingButton = actionButton("Cancel waiting internet request") { cancelWaitingResearch(true) }
+        cancelWaitingButton.visibility = if (PendingResearchQueue.peek() != null) View.VISIBLE else View.GONE
+        root.addView(cancelWaitingButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
+        root.addView(actionButton("Battery & hands-free") { showPowerStatus() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(label("Try: Open YouTube · Volume down · Remember that …", 14f, muted),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
         setContentView(scroll)
@@ -278,6 +297,7 @@ class MainActivity : Activity() {
     private fun execute(raw: String) {
         if (!unlocked || !resumed || !versionApproved) return
         transcript.text = raw
+        cancelResearch()
         replyLanguage = TalkLanguage.detect(raw)
         val original = ConversationLanguage.canonical(raw)
         val command = ConversationLanguage.resolve(original)
@@ -399,33 +419,82 @@ class MainActivity : Activity() {
                     "सिर्फ़ यह सवाल भेजा जाएगा। निजी जानकारी साझा न करें।",
                     "শুধু এই প্রশ্নটি পাঠানো হবে। ব্যক্তিগত তথ্য দেবেন না।"))
             .setNegativeButton("Cancel", null)
-            .setPositiveButton(l.text("Search", "खोजो", "খুঁজে দেখো")) { _, _ -> performResearch(request) }
+            .setPositiveButton(l.text("Search", "खोजो", "খুঁজে দেখো")) { _, _ ->
+                // An explicitly approved new question replaces any older unfinished lookup.
+                cancelWaitingResearch(false)
+                performResearch(request)
+            }
             .create())
+    }
+
+    private fun updateWaitingButton() {
+        if (::cancelWaitingButton.isInitialized) {
+            cancelWaitingButton.visibility = if (PendingResearchQueue.peek() != null) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun cancelWaitingResearch(announce: Boolean) {
+        PendingResearchQueue.clear()
+        staleConfirmation = null
+        stopWatchingConnectivity()
+        waitingDialog?.dismiss()
+        waitingDialog = null
+        updateWaitingButton()
+        if (announce && unlocked && resumed && versionApproved) {
+            reply(replyLanguage.text("Internet request canceled.", "इंटरनेट अनुरोध रद्द कर दिया।", "ইন্টারনেট অনুরোধ বাতিল করেছি।"))
+        }
     }
 
     private fun showInternetNeeded(request: ResearchRequest) {
         if (!unlocked || !resumed || !versionApproved) return
+        PendingResearchQueue.replace(request)
+        updateWaitingButton()
         val l = request.language
-        present(AlertDialog.Builder(this)
-            .setTitle(l.text("Internet connection needed", "इंटरनेट चाहिए", "ইন্টারনেট সংযোগ প্রয়োজন"))
-            .setMessage(l.text("I need a connection for current information. Turn on Wi-Fi or mobile data in Android's Internet controls, then return. I'll retry this approved query after you verify access.",
-                "ताज़ा जानकारी के लिए इंटरनेट चाहिए। Android के इंटरनेट नियंत्रण में Wi-Fi या मोबाइल डेटा चालू करो, फिर लौटो। पहचान की पुष्टि के बाद मैं दोबारा खोजूँगी।",
-                "নতুন তথ্যের জন্য ইন্টারনেট দরকার। Android-এর ইন্টারনেট নিয়ন্ত্রণ থেকে Wi-Fi বা মোবাইল ডেটা চালু করে ফিরে এসো। পরিচয় যাচাই করার পরে আবার খুঁজব।"))
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton(l.text("Open Internet controls", "इंटरनेट सेटिंग खोलो", "ইন্টারনেট সেটিংস খোলো")) { _, _ ->
+        reply(l.text("Master, the internet is off. Please turn it on. I'll wait for you, and you won't need to repeat your question.",
+            "मास्टर, इंटरनेट बंद है। कृपया चालू कर दो। मैं इंतज़ार करूँगी, तुम्हें सवाल दोहराना नहीं पड़ेगा।",
+            "মাস্টার, ইন্টারনেট বন্ধ আছে। চালু করে দাও। আমি অপেক্ষা করব, প্রশ্নটি আবার বলতে হবে না।"))
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(l.text("Waiting for internet", "इंटरनेट का इंतज़ार", "ইন্টারনেটের অপেক্ষায়"))
+            .setMessage(l.text("Turn on Wi-Fi or mobile data. I'll automatically retry your approved question when connected and authenticated. You can close this message without canceling the request.",
+                "Wi-Fi या मोबाइल डेटा चालू करो। इंटरनेट और पहचान की पुष्टि होने पर मैं अपने आप फिर से खोजूँगी। यह संदेश बंद करने पर भी सवाल रहेगा।",
+                "Wi-Fi বা মোবাইল ডেটা চালু করো। সংযোগ ও পরিচয় যাচাই হলেই আমি নিজে আবার খুঁজব। এই বার্তাটি বন্ধ করলেও প্রশ্নটি থাকবে।"))
+            .setNegativeButton(l.text("Cancel request", "सवाल रद्द", "প্রশ্ন বাতিল")) { _, _ -> cancelWaitingResearch(true) }
+            .setNeutralButton(l.text("Wait", "इंतज़ार", "অপেক্ষা"), null)
+            .setPositiveButton(l.text("Internet controls", "इंटरनेट सेटिंग", "ইন্টারনেট সেটিংস")) { _, _ ->
                 if (!unlocked || !resumed || !versionApproved) return@setPositiveButton
-                val expires = SystemClock.elapsedRealtime() + 120000L
-                val entry = Pair(request, expires)
-                pendingResearch = entry
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    if (pendingResearch === entry) pendingResearch = null
-                }, 120000L)
                 try { startActivityForResult(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY), 904) }
                 catch (_: Exception) {
                     try { startActivityForResult(Intent(Settings.ACTION_WIRELESS_SETTINGS), 904) }
-                    catch (_: Exception) { pendingResearch = null; reply("Open Internet settings manually and try again.") }
+                    catch (_: Exception) { reply(l.text("Turn on internet manually. I'll keep waiting.", "इंटरनेट खुद चालू करो। मैं इंतज़ार करूँगी।", "নিজে ইন্টারনেট চালু করো। আমি অপেক্ষা করব।")) }
                 }
-            }.create())
+            }.create()
+        waitingDialog = dialog
+        present(dialog)
+        watchConnectivity()
+        // Handle connectivity arriving between the failed check and callback registration.
+        resumePendingResearch()
+    }
+
+    private fun watchConnectivity() {
+        if (connectivityCallback != null || PendingResearchQueue.peek() == null || !unlocked || !resumed || !versionApproved) return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) resumePendingResearch()
+            }
+        }
+        connectivityCallback = callback
+        try {
+            connectivityManager.registerDefaultNetworkCallback(callback, Handler(Looper.getMainLooper()))
+        } catch (_: RuntimeException) {
+            connectivityCallback = null
+            // Authenticated resume and Internet panel return still check once; never poll.
+        }
+    }
+
+    private fun stopWatchingConnectivity() {
+        val callback = connectivityCallback ?: return
+        connectivityCallback = null
+        try { connectivityManager.unregisterNetworkCallback(callback) } catch (_: RuntimeException) {}
     }
 
     @Deprecated("Used for the Android Internet settings panel only.")
@@ -435,16 +504,60 @@ class MainActivity : Activity() {
     }
 
     private fun resumePendingResearch() {
-        if (!unlocked || !resumed || !versionApproved) return
-        val pending = pendingResearch ?: return
-        pendingResearch = null
-        if (SystemClock.elapsedRealtime() > pending.second) return
+        if (!unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) return
+        val entry = PendingResearchQueue.peek() ?: run { stopWatchingConnectivity(); updateWaitingButton(); return }
+        updateWaitingButton()
         if (LiveResearch.network(this) == null) {
-            val l = pending.first.language
-            reply(l.text("Still offline. Try again when connected.", "इंटरनेट अभी भी बंद है। जुड़ने के बाद फिर कोशिश करो।", "এখনও ইন্টারনেট নেই। সংযোগ হলে আবার চেষ্টা করো।"))
+            watchConnectivity()
             return
         }
-        performResearch(pending.first)
+        // Do not interrupt key entry, recording, or a private confirmation dialog.
+        if (activeDialog != null && activeDialog !== waitingDialog) {
+            watchConnectivity()
+            return
+        }
+        waitingDialog?.dismiss()
+        waitingDialog = null
+        stopWatchingConnectivity()
+        val l = entry.request.language
+        if (PendingResearchQueue.requiresReconfirmation(entry)) {
+            if (staleConfirmation === entry) return
+            staleConfirmation = entry
+            present(AlertDialog.Builder(this)
+                .setTitle(l.text("Continue the saved question?", "पिछला सवाल जारी रखें?", "আগের প্রশ্নটি খুঁজব?"))
+                .setMessage(l.text("Internet has returned. This request has been waiting for more than 30 minutes. You don't need to repeat it. Search now?",
+                    "इंटरनेट वापस आ गया। यह सवाल 30 मिनट से ज़्यादा पुराना है। दोहराने की ज़रूरत नहीं है। अब खोजूँ?",
+                    "ইন্টারনেট ফিরে এসেছে। প্রশ্নটি ৩০ মিনিটের বেশি সময় অপেক্ষা করেছে। আবার বলার দরকার নেই। এখন খুঁজব?") + "\n\n" + entry.request.query)
+                .setNegativeButton("Cancel request") { _, _ -> cancelWaitingResearch(true) }
+                .setPositiveButton(l.text("Continue", "जारी रखो", "চালিয়ে যাও")) { _, _ ->
+                    if (unlocked && resumed && versionApproved) consumeAndResearch(entry)
+                }.setCancelable(false).create())
+            return
+        }
+        consumeAndResearch(entry)
+    }
+
+    private fun consumeAndResearch(entry: PendingResearchQueue.Entry) {
+        val request = PendingResearchQueue.consume(entry) ?: return
+        staleConfirmation = null
+        stopWatchingConnectivity()
+        updateWaitingButton()
+        val l = request.language
+        reply(l.text("Master, you're connected. I'll continue your question now.", "मास्टर, इंटरनेट आ गया। अब तुम्हारा सवाल खोजती हूँ।", "মাস্টার, ইন্টারনেট এসেছে। এখন তোমার প্রশ্নটি খুঁজছি।"))
+        performResearch(request)
+    }
+
+    private fun showPowerStatus() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val saver = getSystemService(PowerManager::class.java).isPowerSaveMode
+        val assistantRole = try { getSystemService(RoleManager::class.java).isRoleAvailable(RoleManager.ROLE_ASSISTANT) } catch (_: Exception) { false }
+        present(AlertDialog.Builder(this)
+            .setTitle("Battery & hands-free")
+            .setMessage("Android Battery Saver: " + (if (saver) "On" else "Off") +
+                "\n\nAutomatic learning: charging, unmetered internet and sufficient battery only. Waiting for an online query uses system connectivity events, not polling." +
+                "\n\nAndroid assistant role: " + (if (assistantRole) "Available on this device" else "Unavailable") +
+                ". A low-power Hey FELRIA wake word and owner voice verification still need implementation and device testing. No background microphone is active in this release.")
+            .setPositiveButton("Close", null).create())
     }
 
     private fun cancelResearch() {
@@ -491,7 +604,8 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     if (serial == researchSerial && unlocked && resumed && versionApproved) {
                         researchThread = null
-                        reply(l.text("I couldn't reach the source. I won't invent an answer. Please try again.",
+                        if (LiveResearch.network(this) == null) showInternetNeeded(request)
+                        else reply(l.text("I couldn't reach the source. I won't invent an answer. Please try again.",
                             "स्रोत से जानकारी नहीं मिल सकी। मैं अनुमान नहीं लगाऊँगी। फिर कोशिश करो।",
                             "তথ্যের উৎসে পৌঁছাতে পারিনি। আন্দাজ করে বলব না। আবার চেষ্টা করো।"))
                     }
@@ -697,7 +811,7 @@ class MainActivity : Activity() {
         val enable = !KnowledgeJournal.enabled(this)
         present(AlertDialog.Builder(this)
             .setTitle("Upgrade authorization granted")
-            .setMessage(if (enable) "Enable automatic knowledge collection? FELRIA will request one random Wikipedia article extract roughly twice daily when unmetered internet and sufficient battery are available. Only public content, source and date are saved locally. No personal data is included, no cloud backup, and no model retraining. Android may delay scheduled work."
+            .setMessage(if (enable) "Enable automatic knowledge collection? FELRIA will request one random Wikipedia article extract roughly twice daily when charging, unmetered internet and sufficient battery are available. Only public content, source and date are saved locally. No personal data is included, no cloud backup, and no model retraining. Android may delay scheduled work."
                 else "Disable automatic knowledge collection? Existing public knowledge remains in the local journal.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton(if (enable) "Enable learning" else "Disable learning") { _, _ ->
@@ -713,7 +827,7 @@ class MainActivity : Activity() {
         if (!unlocked || !resumed || !versionApproved) return
         try {
             val entries = KnowledgeJournal.read(this)
-            val status = if (KnowledgeJournal.enabled(this)) "Automatic collection enabled." else "Automatic collection off. Enable it using your upgrade key."
+            val status = if (KnowledgeJournal.enabled(this)) "Automatic collection enabled (while charging and on unmetered internet)." else "Automatic collection off. Enable it using your upgrade key."
             val text = if (entries.isEmpty()) "Nothing collected yet." else entries.take(10).joinToString("\n\n") { entry ->
                 val date = DateFormat.getDateTimeInstance().format(Date(entry.getLong("retrievedAt")))
                 entry.getString("title") + "\n" + entry.getString("extract") + "\nWikipedia • " + date +
@@ -911,7 +1025,14 @@ class MainActivity : Activity() {
         activeDialog?.dismiss()
         activeDialog = dialog
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        dialog.setOnDismissListener { if (activeDialog === dialog) activeDialog = null }
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) {
+                activeDialog = null
+                if (PendingResearchQueue.peek() != null && unlocked && resumed && versionApproved) {
+                    window.decorView.post { resumePendingResearch() }
+                }
+            }
+        }
         dialog.show()
     }
 
@@ -977,7 +1098,9 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         cancelVoicePractice()
         cancelResearch()
-        pendingResearch = null
+        stopWatchingConnectivity()
+        waitingDialog = null
+        staleConfirmation = null
         ownerAccess.cancel()
         activeDialog?.dismiss()
         tts?.stop()

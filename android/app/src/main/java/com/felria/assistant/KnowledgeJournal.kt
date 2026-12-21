@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.Network
 import android.os.Handler
+import android.os.BatteryManager
 import android.os.Looper
 import android.util.AtomicFile
 import org.json.JSONArray
@@ -38,6 +39,7 @@ internal object KnowledgeJournal {
             .setPeriodic(PERIOD)
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
             .setRequiresBatteryNotLow(true)
+            .setRequiresCharging(true)
             .setPersisted(true)
             .build()
         if (scheduler.schedule(job) != JobScheduler.RESULT_SUCCESS) return false
@@ -46,6 +48,14 @@ internal object KnowledgeJournal {
             return false
         }
         return true
+    }
+
+    /** Upgrade existing opted-in schedules without touching their saved knowledge. */
+    @Synchronized
+    fun ensureLowPowerSchedule(ctx: Context) {
+        if (!enabled(ctx)) return
+        val scheduler = ctx.getSystemService(JobScheduler::class.java)
+        if (scheduler.getPendingJob(JOB)?.isRequireCharging != true) configure(ctx, true)
     }
 
     @Synchronized
@@ -130,7 +140,7 @@ class KnowledgeLearningJob : JobService() {
     private var running: Thread? = null
     private val main = Handler(Looper.getMainLooper())
     override fun onStartJob(params: JobParameters): Boolean {
-        if (!KnowledgeJournal.enabled(this)) return false
+        if (!KnowledgeJournal.enabled(this) || !getSystemService(BatteryManager::class.java).isCharging) return false
         val approved = try {
             !UpgradeKeyStore(this).requiresActivation(packageManager.getPackageInfo(packageName, 0).longVersionCode)
         } catch (_: Exception) { false }
