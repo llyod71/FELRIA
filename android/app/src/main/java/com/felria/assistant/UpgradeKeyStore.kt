@@ -96,7 +96,6 @@ internal class UpgradeKeyStore(context: Context) {
             encoded = Base64.encodeToString(verifier(value, true), Base64.NO_WRAP)
         } while (encoded == old)
         val edit = prefs.edit().putString("verifier", encoded).putInt("failures", 0)
-        if (!rotate) edit.putLong("approved_version", version)
         check(edit.commit())
         return value
     }

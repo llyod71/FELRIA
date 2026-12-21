@@ -68,7 +68,14 @@ class MainActivity : Activity() {
     private lateinit var ownerAccess: OwnerAccessGate
     private lateinit var lockStatus: TextView
     private var unlocked = false
+    // Normal assistant access depends on Android owner authentication, not the upgrade word.
     private var versionApproved = false
+    private var onlineMode = false
+    private lateinit var onlineStatus: TextView
+    private lateinit var sendButton: Button
+    private val searchCredential by lazy { WebSearchCredentialStore(this) }
+    private var importChoice: SpeechModelSpec? = null
+    private var pendingImport: Pair<SpeechModelSpec, Uri>? = null
     private val appVersion by lazy { packageManager.getPackageInfo(packageName, 0).longVersionCode }
     private var resumed = false
     private var firstPrompt = true
@@ -149,6 +156,10 @@ class MainActivity : Activity() {
             firstPrompt = false
             window.decorView.post { if (resumed && !unlocked) requestOwnerAccess() }
         }
+        if (unlocked && getSystemService(KeyguardManager::class.java).isDeviceLocked) lockInterface()
+        if (pendingImport != null) {
+            window.decorView.post { resumeManualImport() }
+        }
         if (unlocked && versionApproved) window.decorView.post { resumePendingResearch() }
     }
 
@@ -162,13 +173,23 @@ class MainActivity : Activity() {
         stopWatchingConnectivity()
         staleConfirmation = null
         waitingDialog = null
-        if (unlocked) lockInterface()
+        activeDialog?.dismiss()
+        activeDialog = null
+        stopSpeechPlayback()
         super.onPause()
+    }
+
+    override fun onStop() {
+        // Passing through an Android permission overlay should not require another PIN.
+        // Actually leaving the app still closes private access.
+        if (unlocked) lockInterface()
+        super.onStop()
     }
 
     private fun lockInterface() {
         unlocked = false
         versionApproved = false
+        onlineMode = false
         activeDialog?.dismiss()
         activeDialog = null
         stopSpeechPlayback()
@@ -231,11 +252,8 @@ class MainActivity : Activity() {
     }
 
     private fun showAssistant() {
-        versionApproved = try { !upgradeKey.requiresActivation(appVersion) } catch (_: Exception) { false }
-        if (!versionApproved) {
-            showActivationScreen()
-            return
-        }
+        versionApproved = unlocked
+        if (!versionApproved) return
         try { KnowledgeJournal.ensureLowPowerSchedule(this) } catch (_: Exception) {}
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -246,10 +264,15 @@ class MainActivity : Activity() {
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         brand.addView(leftLabel("FELRIA", 26f, Color.WHITE, true))
-        brand.addView(leftLabel("Private assistant", 12f, lilac))
+        onlineStatus = leftLabel("Private assistant", 12f, lilac)
+        brand.addView(onlineStatus)
         header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(secondaryButton("Tools") { showAssistantTools() }, LinearLayout.LayoutParams(dp(88), dp(48)))
         root.addView(header, LinearLayout.LayoutParams(-1, -2))
+        val modes = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        modes.addView(secondaryButton("Private assistant") { switchToPrivate() }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(4) })
+        modes.addView(actionButton("Online search") { enableOnlineMode() }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(4) })
+        root.addView(modes, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         answerScroll = ScrollView(this).apply {
             isFillViewport = true
             clipToPadding = false
@@ -323,7 +346,8 @@ class MainActivity : Activity() {
             }
         }
         inputRow.addView(field, LinearLayout.LayoutParams(0, dp(52), 1f).apply { rightMargin = dp(6) })
-        inputRow.addView(actionButton("Send") { submit() }, LinearLayout.LayoutParams(dp(76), dp(52)))
+        sendButton = actionButton("Send") { submit() }
+        inputRow.addView(sendButton, LinearLayout.LayoutParams(dp(76), dp(52)))
         composer.addView(inputRow, LinearLayout.LayoutParams(-1, -2))
         val voiceRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         voiceRow.addView(actionButton("Tap to speak") { openVoiceInput() }, LinearLayout.LayoutParams(0, dp(50), 1f).apply { rightMargin = dp(4) })
@@ -379,7 +403,7 @@ class MainActivity : Activity() {
             if (voiceRepliesEnabled()) "Voice replies: ON – turn off" else "Voice replies: OFF – turn on",
             "Choose voice", "Offline speech models", "Owner voice practice", "Online research",
             "Private memory", "Learning journal", "Privacy shield", "Security check",
-            "Upgrade key & features", "Battery & hands-free", "Clear current conversation"
+            "Developer upgrades", "Battery & hands-free", "Clear current conversation", "Web search provider", "Automatic learning"
         )
         present(AlertDialog.Builder(this).setTitle("FELRIA tools")
             .setItems(items) { _, index ->
@@ -399,7 +423,7 @@ class MainActivity : Activity() {
                     6 -> showLearningJournal()
                     7 -> showPrivacyShield()
                     8 -> securityCheck()
-                    9 -> showUpgradeKey()
+                    9 -> showDeveloperUpgrades()
                     10 -> showPowerStatus()
                     11 -> {
                         cancelResearch()
@@ -411,26 +435,69 @@ class MainActivity : Activity() {
                         clearAnswerDetails()
                         response.text = "What would you like to know?"
                     }
+                    12 -> showWebSearchProvider()
+                    13 -> showFeatureAuthorization()
                 }
             }.setNegativeButton("Close", null).create())
     }
 
-    private fun showActivationScreen() {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(this@MainActivity.background)
-            setPadding(dp(24), dp(24), dp(24), dp(24))
+    private fun switchToPrivate() {
+        if (!unlocked || !resumed || !versionApproved) return
+        onlineMode = false
+        field.text.clear()
+        onlineStatus.text = "Private assistant"
+        field.hint = "Ask FELRIA..."
+        sendButton.text = "Send"
+    }
+
+    private fun enableOnlineMode() {
+        if (!unlocked || !resumed || !versionApproved) return
+        if (onlineMode && !PrivacyPolicy.networkLocked(this)) return
+        val provider = if (searchCredential.configured()) "Brave Search, Wikipedia and Open-Meteo" else "Wikipedia and Open-Meteo"
+        present(AlertDialog.Builder(this)
+            .setTitle("Online search")
+            .setMessage("In this mode, only the public question you submit to Search is sent to $provider. Never enter private details. No conversation history, memory or recordings are sent. You can switch back to Private assistant at any time." +
+                if (PrivacyPolicy.networkLocked(this)) "\n\nContinue to allow public network requests again." else "")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Start online search") { _, _ ->
+                if (!unlocked || !resumed || !versionApproved) return@setPositiveButton
+                try {
+                    PrivacyPolicy.setNetworkLocked(this, false)
+                    onlineMode = true
+                    field.text.clear()
+                    onlineStatus.text = "Online search • " + if (searchCredential.configured()) "Web" else "References"
+                    field.hint = "Search the internet..."
+                    sendButton.text = "Search"
+                    clearAnswerDetails()
+                    response.text = "What would you like to search for?"
+                } catch (_: Exception) { reply("Could not enable online search.") }
+            }.create())
+    }
+
+    private fun searchFromComposer(query: String) {
+        val l = TalkLanguage.detect(query)
+        val canonical = ConversationLanguage.canonical(query)
+        val city = ConversationLanguage.weatherCity(canonical)
+        if (ConversationLanguage.weather(canonical)) {
+            if (city == null) researchInput(ResearchKind.CITY, l)
+            else submitPublicQuery(ResearchRequest(ResearchKind.CITY, city, l))
+        } else {
+            val topic = when {
+                ConversationLanguage.webTopic(canonical) -> ConversationLanguage.webQuery(canonical)
+                ConversationLanguage.wikiTopic(canonical) -> ConversationLanguage.wikiQuery(canonical)
+                else -> query.trim()
+            }
+            val kind = if (searchCredential.configured()) ResearchKind.BRAVE else ResearchKind.WEB
+            submitPublicQuery(ResearchRequest(kind, topic, l))
         }
-        root.addView(label("FELRIA", 34f, Color.WHITE, true))
-        root.addView(VoiceCore(this), LinearLayout.LayoutParams(-1, dp(170)))
-        root.addView(label("Upgrade authorization", 23f, Color.WHITE, true))
-        val has = try { upgradeKey.hasKey() } catch (_: Exception) { true }
-        response = label(if (has) "Verify your upgrade key to activate this version." else "Create your private upgrade key to activate FELRIA.", 15f, muted)
-        root.addView(response, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(20) })
-        root.addView(actionButton(if (has) "Verify upgrade key" else "Create upgrade key") { showUpgradeKey() },
-            LinearLayout.LayoutParams(-1, dp(56)))
-        setContentView(root)
+    }
+
+    private fun submitPublicQuery(request: ResearchRequest) {
+        if (!unlocked || !resumed || !versionApproved) return
+        if (PrivacyPolicy.networkLocked(this)) { reply("Network Lockdown is on. Start Online search to allow public requests."); return }
+        if (!PublicQueryGuard.allowed(request.query)) { reply("I blocked that search. Enter a public topic of up to 180 characters, without passwords or personal identifiers."); return }
+        cancelWaitingResearch(false)
+        performResearch(request)
     }
 
     private fun submit() {
@@ -438,7 +505,7 @@ class MainActivity : Activity() {
         val command = field.text.toString().trim()
         if (unlocked && command.isNotEmpty()) {
             field.text.clear()
-            execute(command)
+            if (onlineMode) searchFromComposer(command) else execute(command)
         }
     }
 
@@ -464,7 +531,7 @@ class MainActivity : Activity() {
             }
             command in listOf("show memory", "private memory", "what do you remember") -> showMemory()
             command in listOf("what did you learn", "what have you learned", "learning journal") -> showLearningJournal()
-            command in listOf("upgrade", "upgrade key", "add features") -> showUpgradeKey()
+            command in listOf("upgrade", "upgrade key", "add features") -> showDeveloperUpgrades()
             command in listOf("security check", "check security", "check my phone security") -> securityCheck()
             command == "tell me a joke" || command == "tell a joke" -> reply(l.text(
                 "Why did the phone need glasses? It lost its contacts!",
@@ -487,7 +554,7 @@ class MainActivity : Activity() {
                 if (city == null) researchInput(ResearchKind.CITY, l)
                 else askResearch(ResearchRequest(ResearchKind.CITY, city, l))
             }
-            ConversationLanguage.webTopic(original) -> askResearch(ResearchRequest(ResearchKind.WEB, ConversationLanguage.webQuery(original), l))
+            ConversationLanguage.webTopic(original) -> askResearch(ResearchRequest(if (searchCredential.configured()) ResearchKind.BRAVE else ResearchKind.WEB, ConversationLanguage.webQuery(original), l))
             ConversationLanguage.wikiTopic(original) -> askResearch(ResearchRequest(ResearchKind.WIKIPEDIA, ConversationLanguage.wikiQuery(original), l))
             command in listOf("open youtube", "launch youtube") -> {
                 val intent = packageManager.getLaunchIntentForPackage("com.google.android.youtube")
@@ -526,13 +593,13 @@ class MainActivity : Activity() {
 
     private fun showResearchTools() {
         if (!unlocked || !resumed || !versionApproved) return
-        if (PrivacyPolicy.networkLocked(this)) { reply("Network lockdown is active. Public research is disabled."); return }
+        if (PrivacyPolicy.networkLocked(this)) { enableOnlineMode(); return }
         val l = replyLanguage
         present(AlertDialog.Builder(this)
             .setTitle("Online research")
-            .setItems(arrayOf("Weather by city", "Wikipedia reference", "Search related public references")) { _, i ->
+            .setItems(arrayOf("Weather by city", "Wikipedia reference", if (searchCredential.configured()) "Search the web" else "Search related public references")) { _, i ->
                 if (unlocked && resumed && versionApproved) researchInput(
-                    listOf(ResearchKind.CITY, ResearchKind.WIKIPEDIA, ResearchKind.WEB)[i], l)
+                    listOf(ResearchKind.CITY, ResearchKind.WIKIPEDIA, if (searchCredential.configured()) ResearchKind.BRAVE else ResearchKind.WEB)[i], l)
             }.setNegativeButton("Cancel", null).create())
     }
 
@@ -560,18 +627,19 @@ class MainActivity : Activity() {
                 if (query.isNotBlank() && unlocked && resumed && versionApproved) {
                     val detected = TalkLanguage.detect(query)
                     val use = if (detected == TalkLanguage.EN) lang else detected
-                    askResearch(ResearchRequest(kind, query, use))
+                    if (onlineMode) submitPublicQuery(ResearchRequest(kind, query, use)) else askResearch(ResearchRequest(kind, query, use))
                 }
             }.create())
     }
 
     private fun askResearch(request: ResearchRequest) {
         if (!unlocked || !resumed || !versionApproved || request.query.isBlank() || request.query.length > 180) return
-        if (PrivacyPolicy.networkLocked(this)) { reply("Network lockdown is active. This request remains on your device."); return }
+        if (PrivacyPolicy.networkLocked(this)) { enableOnlineMode(); return }
         val provider = when (request.kind) {
             ResearchKind.CITY, ResearchKind.WEATHER -> "Open-Meteo"
             ResearchKind.WIKIPEDIA -> "Wikipedia"
             ResearchKind.WEB -> "Wikipedia (related references, not live general web results)"
+            ResearchKind.BRAVE -> "Brave Search"
         }
         val l = request.language
         // A separately reviewed public query, never a private transcript or conversation history.
@@ -639,10 +707,11 @@ class MainActivity : Activity() {
             .setNegativeButton("Close", null)
             .setPositiveButton(if (locked) "Allow public research" else "Enable network lockdown") { _, _ ->
                 if (!unlocked || !resumed || !versionApproved) return@setPositiveButton
-                if (locked) reauthenticate { showUpgradeKey { unlockPublicResearch() } }
+                if (locked) unlockPublicResearch()
                 else {
                     try {
                         PrivacyPolicy.setNetworkLocked(this, true)
+                        switchToPrivate()
                         cancelWaitingResearch(false)
                         cancelResearch()
                         cancelOfflineSpeech()
@@ -736,6 +805,15 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 904 && resumed && unlocked && versionApproved) resumePendingResearch()
+        if (requestCode == 905) {
+            val model = importChoice
+            importChoice = null
+            val uri = data?.data
+            if (resultCode == RESULT_OK && model != null && uri != null) {
+                pendingImport = model to uri
+                if (resumed) window.decorView.post { resumeManualImport() }
+            }
+        }
     }
 
     private fun resumePendingResearch() {
@@ -826,6 +904,7 @@ class MainActivity : Activity() {
                     ResearchKind.WEATHER -> LiveResearch.weather(applicationContext, network, requireNotNull(request.place))
                     ResearchKind.WIKIPEDIA -> LiveResearch.wiki(applicationContext, network, request)
                     ResearchKind.WEB -> LiveResearch.references(applicationContext, network, request, 4)
+                    ResearchKind.BRAVE -> LiveResearch.web(applicationContext, network, request, requireNotNull(searchCredential.read()))
                 }
                 runOnUiThread {
                     if (serial != researchSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) return@runOnUiThread
@@ -841,6 +920,10 @@ class MainActivity : Activity() {
                             @Suppress("UNCHECKED_CAST")
                             showReferenceResults((result as? List<ReferenceResult>).orEmpty(), request)
                         }
+                        ResearchKind.BRAVE -> {
+                            @Suppress("UNCHECKED_CAST")
+                            showWebResults((result as? List<WebResult>).orEmpty(), request)
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -852,7 +935,7 @@ class MainActivity : Activity() {
                             reply(l.text("I couldn't reach the source. I won't invent an answer. Please try again.",
                                 "स्रोत से जानकारी नहीं मिल सकी। मैं अनुमान नहीं लगाऊँगी। फिर कोशिश करो।",
                                 "তথ্যের উৎসে পৌঁছাতে পারিনি। আন্দাজ করে বলব না। আবার চেষ্টা করো।"))
-                            if (request.kind == ResearchKind.WEB || request.kind == ResearchKind.WIKIPEDIA) addWebSearchChoice(request)
+                            if (request.kind == ResearchKind.WEB || request.kind == ResearchKind.WIKIPEDIA || request.kind == ResearchKind.BRAVE) addWebSearchChoice(request)
                         }
                     }
                 }
@@ -931,6 +1014,62 @@ class MainActivity : Activity() {
             }
         }
         addWebSearchChoice(request)
+    }
+
+    private fun showWebResults(results: List<WebResult>, request: ResearchRequest) {
+        reply(if (results.isEmpty()) "No web results matched your search." else "Here are web results for your question.")
+        results.forEach { result ->
+            addAnswerCard(result.title, result.description, "Brave Search · " + result.host,
+                "Open source") {
+                if (!PrivacyPolicy.networkLocked(this)) open(Intent(Intent.ACTION_VIEW, Uri.parse(result.url)), "Opening the source.")
+            }
+        }
+        addWebSearchChoice(request)
+    }
+
+    private fun showWebSearchProvider() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val configured = searchCredential.configured()
+        val input = ProtectedEditText(this).apply {
+            hint = if (configured) "New Brave Search API token (optional)" else "Brave Search API token"
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            transformationMethod = PasswordTransformationMethod.getInstance()
+            filters = arrayOf(InputFilter.LengthFilter(256))
+            protectPrivateInput(this)
+            contextMenuDisabled(this)
+        }
+        val box = LinearLayout(this).apply {
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+            addView(input, LinearLayout.LayoutParams(-1, -2))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Web search provider")
+            .setMessage((if (configured) "Brave Search token configured." else "Free public reference mode is available without setup.") +
+                "\n\nFor broader web results, you may connect a Brave Search API account once. Provider pricing and limits apply. The token is stored locally with Android Keystore encryption, not your FELRIA upgrade word. Public search queries are sent to Brave only when you choose to search.")
+            .setView(box)
+            .setNegativeButton("Cancel") { _, _ -> input.text.clear() }
+            .setNeutralButton(if (configured) "Disconnect" else "Get a token") { _, _ ->
+                input.text.clear()
+                if (configured) {
+                    try {
+                        searchCredential.clear()
+                        switchToPrivate()
+                        reply("Brave Search disconnected. Public reference search remains available.")
+                    } catch (_: Exception) { reply("Could not remove provider credential.") }
+                } else open(Intent(Intent.ACTION_VIEW, Uri.parse("https://api-dashboard.search.brave.com/")), "Opening the official provider dashboard.")
+            }
+            .setPositiveButton("Save") { _, _ ->
+                val token = input.text.toString().trim()
+                input.text.clear()
+                if (!unlocked || !resumed || !versionApproved) return@setPositiveButton
+                try {
+                    searchCredential.save(token)
+                    switchToPrivate()
+                    reply("Web search token saved locally. Start Online search to retrieve web results.")
+                } catch (_: Exception) { reply("The token could not be saved. Check your provider token and try again.") }
+            }.create()
+        present(dialog)
     }
 
     private fun addWebSearchChoice(request: ResearchRequest) {
@@ -1013,6 +1152,21 @@ class MainActivity : Activity() {
         requestOwnerAccess(action)
     }
 
+    private fun showDeveloperUpgrades() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val version = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "Unknown" } catch (_: Exception) { "Unknown" }
+        val state = try { if (upgradeKey.hasKey()) "Upgrade word configured" else "No upgrade word created yet" } catch (_: Exception) { "Upgrade store unavailable" }
+        present(AlertDialog.Builder(this)
+            .setTitle("Developer upgrades")
+            .setMessage("Installed FELRIA $version\n$state\n\nOrdinary chat, search, voice downloads and automatic learning do not require this word. Manual version approval and pinned Vosk catalog ZIP imports are protected. Codex/GitHub changes and Android APK installation are separately secured by those platforms.")
+            .setPositiveButton("Authorize version") { _, _ -> showUpgradeKey { confirmVersionActivation() } }
+            .setNeutralButton("Import model ZIP") { _, _ -> chooseManualImport() }
+            .setNegativeButton("Manage key") { _, _ ->
+                if (upgradeKey.hasKey()) offerKeyRecovery("Replace your upgrade word? The previous word stops working.")
+                else showUpgradeKey()
+            }.create())
+    }
+
     private fun showUpgradeKey(afterVerified: (() -> Unit)? = null) {
         if (!unlocked || !resumed) return
         try {
@@ -1045,7 +1199,7 @@ class MainActivity : Activity() {
                 addView(input, LinearLayout.LayoutParams(-1, -2))
             }
             present(AlertDialog.Builder(this)
-                .setTitle("Authorize feature changes")
+                .setTitle("Authorize manual upgrade")
                 .setMessage("Enter your private upgrade word or previous 10-letter key. Fresh Android authentication is also required.")
                 .setView(box)
                 .setNegativeButton("Cancel", null)
@@ -1059,8 +1213,7 @@ class MainActivity : Activity() {
                             // The memorable word is an extra confirmation, never sufficient
                             // authentication by itself. Recheck Android identity for every use.
                             reauthenticate {
-                                if (upgradeKey.requiresActivation(appVersion)) confirmVersionActivation()
-                                else if (afterVerified != null) afterVerified() else showFeatureAuthorization()
+                                if (afterVerified != null) afterVerified() else showDeveloperUpgrades()
                             }
                         } else reply("Upgrade key not accepted. Try again or replace your key.")
                     } catch (_: Exception) {
@@ -1092,7 +1245,7 @@ class MainActivity : Activity() {
             present(AlertDialog.Builder(this)
                 .setTitle("Your private upgrade key")
                 .setMessage(key + "\n\nThis private word is displayed only once. Save it securely. Never say it aloud, send it in a chat, or share it. Every use still requires Android authentication. You may generate a replacement after identity verification.")
-                .setPositiveButton("I have saved it") { _, _ -> if (unlocked && resumed) showAssistant() }
+                .setPositiveButton("I have saved it") { _, _ -> if (unlocked && resumed) showDeveloperUpgrades() }
                 .create())
         } catch (_: Exception) { reply("The upgrade key could not be generated. No features were changed.") }
     }
@@ -1100,12 +1253,12 @@ class MainActivity : Activity() {
     private fun confirmVersionActivation() {
         if (!unlocked || !resumed) return
         present(AlertDialog.Builder(this)
-            .setTitle("Activate this version")
-            .setMessage("Your key was verified. Approve this installed version of FELRIA? Android handles APK signature validation; the key controls in-app activation.")
+            .setTitle("Record manual version approval")
+            .setMessage("Your upgrade word was verified. Record approval of this installed version? Normal use is already available. Android separately handles APK installation and signatures.")
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Activate") { _, _ ->
+            .setPositiveButton("Approve") { _, _ ->
                 if (unlocked && resumed) {
-                    try { upgradeKey.approveVersion(appVersion); showAssistant() }
+                    try { upgradeKey.approveVersion(appVersion); reply("Manual version approval recorded.") }
                     catch (_: Exception) { reply("Could not activate this version.") }
                 }
             }.create())
@@ -1119,7 +1272,7 @@ class MainActivity : Activity() {
             return
         }
         present(AlertDialog.Builder(this)
-            .setTitle("Upgrade authorization granted")
+            .setTitle("Automatic learning")
             .setMessage(if (enable) "Enable automatic knowledge collection? FELRIA will request one random Wikipedia article extract roughly twice daily when charging, unmetered internet and sufficient battery are available. Only public content, source and date are saved locally. No personal data is included, no cloud backup, and no model retraining. Android may delay scheduled work."
                 else "Disable automatic knowledge collection? Existing public knowledge remains in the local journal.")
             .setNegativeButton("Cancel", null)
@@ -1136,7 +1289,7 @@ class MainActivity : Activity() {
         if (!unlocked || !resumed || !versionApproved) return
         try {
             val entries = KnowledgeJournal.read(this)
-            val status = if (KnowledgeJournal.enabled(this)) "Automatic collection enabled (while charging and on unmetered internet)." else "Automatic collection off. Enable it using your upgrade key."
+            val status = if (KnowledgeJournal.enabled(this)) "Automatic collection enabled (while charging and on unmetered internet)." else "Automatic collection off. Enable it from Tools → Automatic learning."
             val text = if (entries.isEmpty()) "Nothing collected yet." else entries.take(10).joinToString("\n\n") { entry ->
                 val date = DateFormat.getDateTimeInstance().format(Date(entry.getLong("retrievedAt")))
                 entry.getString("title") + "\n" + entry.getString("extract") + "\nWikipedia • " + date +
@@ -1213,7 +1366,7 @@ class MainActivity : Activity() {
             .setTitle("Set up offline voice input")
             .setMessage("Install a small licensed speech model once, then recognize six-second microphone recordings entirely on your phone. No Google or Wispr transcription and no uploads or saved history. Review the transcript and tap Send yourself; FELRIA does not execute speech automatically. Owner-speaker verification is not yet available.")
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Verify identity") { _, _ -> reauthenticate { showOfflineSpeechLab() } }
+            .setPositiveButton("Continue") { _, _ -> showOfflineSpeechLab() }
             .create())
     }
 
@@ -1247,28 +1400,78 @@ class MainActivity : Activity() {
         } else {
             present(AlertDialog.Builder(this)
                 .setTitle("Install " + model.label)
-                .setMessage("Download the official Apache-2.0 Vosk model (approximately ${model.approxMb} MB compressed) from alphacephei.com over unmetered internet. No personal data or audio will be sent. Keep FELRIA open while installing; available storage is required. The archive is bounded and checked for structure. Upstream archive digest verification and device testing remain pending.")
+                .setMessage("Download the official Apache-2.0 Vosk model (approximately ${model.approxMb} MB compressed) from alphacephei.com using Wi-Fi or mobile data. No personal data or audio will be sent. Keep FELRIA open while installing; available storage is required. The archive is bounded and checked for structure. Archive digest must match the pinned catalog. Device testing remains pending.")
                 .setNegativeButton("Back") { _, _ -> showOfflineSpeechLab() }
-                .setPositiveButton("Authorize download") { _, _ ->
-                    if (unlocked && resumed && versionApproved) showUpgradeKey { beginSpeechModelInstall(model) }
+                .setPositiveButton("Download") { _, _ ->
+                    if (unlocked && resumed && versionApproved) beginSpeechModelInstall(model)
                 }.create())
         }
+    }
+
+    private fun chooseManualImport() {
+        if (!unlocked || !resumed || !versionApproved) return
+        if (!upgradeKey.hasKey()) { showUpgradeKey(); return }
+        val models = SpeechModelSpec.values()
+        present(AlertDialog.Builder(this)
+            .setTitle("Import verified catalog speech ZIP")
+            .setItems(models.map { it.label }.toTypedArray()) { _, i ->
+                if (!unlocked || !resumed || !versionApproved) return@setItems
+                importChoice = models[i]
+                try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed"))
+                    }, 905)
+                } catch (_: Exception) { importChoice = null; reply("Could not open the file picker.") }
+            }.setNegativeButton("Cancel", null).create())
+    }
+
+    private fun resumeManualImport() {
+        if (!resumed || isDestroyed || isFinishing) return
+        val pending = pendingImport ?: return
+        pendingImport = null
+        val action = { showUpgradeKey { importSpeechArchive(pending.first, pending.second) } }
+        if (unlocked && versionApproved) action() else requestOwnerAccess(action)
+    }
+
+    private fun importSpeechArchive(model: SpeechModelSpec, uri: Uri) {
+        if (!unlocked || !resumed || !versionApproved) return
+        cancelOfflineSpeech()
+        val serial = ++speechSerial
+        present(AlertDialog.Builder(this)
+            .setTitle("Verifying model archive")
+            .setMessage("Checking the local ZIP against the catalog SHA-256 and safe extraction limits. Nothing is uploaded.")
+            .setCancelable(false)
+            .setNegativeButton("Cancel") { _, _ -> cancelOfflineSpeech(); reply("Import canceled.") }
+            .create())
+        val worker = Thread {
+            val ok = try { OfflineSpeechEngine.importArchive(applicationContext, model, uri); true } catch (_: Exception) { false }
+            runOnUiThread {
+                if (serial != speechSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) return@runOnUiThread
+                speechWorker = null
+                activeDialog?.dismiss()
+                if (ok) reply("Approved speech model installed locally.") else reply("Import rejected. Select the exact approved catalog ZIP or check free storage.")
+            }
+        }
+        speechWorker = worker
+        worker.start()
     }
 
     private fun beginSpeechModelInstall(model: SpeechModelSpec) {
         if (!unlocked || !resumed || !versionApproved) return
         if (PrivacyPolicy.networkLocked(this)) { reply("Network Lockdown is on. Allow public model downloads in Privacy Shield first."); return }
         val network = LiveResearch.network(this)
-        val caps = network?.let { connectivityManager.getNetworkCapabilities(it) }
-        if (network == null || caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true) {
-            reply("Connect to unmetered Wi-Fi first. No model or personal information was sent.")
+        if (network == null) {
+            reply("Connect to Wi-Fi or mobile data first. No model or personal information was sent.")
             return
         }
         cancelOfflineSpeech()
         val serial = ++speechSerial
         present(AlertDialog.Builder(this)
             .setTitle("Installing " + model.label)
-            .setMessage("Downloading a public speech model over Wi-Fi. Keep this screen open. Leaving the app or canceling stops installation.")
+            .setMessage("Downloading a public speech model using your active internet connection. Keep this screen open. Leaving the app or canceling stops installation.")
             .setCancelable(false)
             .setNegativeButton("Cancel") { _, _ -> cancelOfflineSpeech(); reply("Model installation canceled.") }
             .create())
@@ -1280,7 +1483,7 @@ class MainActivity : Activity() {
                 speechWorker = null
                 activeDialog?.dismiss()
                 if (success) showSpeechModel(model)
-                else reply("Unable to install the model. Check Wi-Fi and available storage, then try again.")
+                else reply("Unable to install the model. Check internet, storage and model compatibility, then try again.")
             }
         }
         speechWorker = worker
@@ -1396,7 +1599,7 @@ class MainActivity : Activity() {
             .setTitle("Owner voice practice")
             .setMessage("Prepare FELRIA's independent speech recognition with your own recorded voice. Only record yourself; no calls or other people. Recordings are encrypted on this phone, never uploaded, and do not execute commands. This is sample collection, not trained voice verification yet.")
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Verify identity") { _, _ -> reauthenticate { showVoicePractice() } }
+            .setPositiveButton("Continue") { _, _ -> showVoicePractice() }
             .create())
     }
 

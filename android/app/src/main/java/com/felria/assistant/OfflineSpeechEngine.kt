@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.Uri
 import org.json.JSONObject
 import org.vosk.LibVosk
 import org.vosk.LogLevel
@@ -19,10 +20,10 @@ import java.util.zip.ZipInputStream
 import javax.net.ssl.HttpsURLConnection
 
 /** Fixed, Apache-2.0 Vosk model catalog. Only public model downloads use a network. */
-internal enum class SpeechModelSpec(val id: String, val label: String, val approxMb: Int) {
-    EN_IN("vosk-model-small-en-in-0.4", "English (India)", 36),
-    EN_US("vosk-model-small-en-us-0.15", "English (US)", 40),
-    HI("vosk-model-small-hi-0.22", "हिन्दी / Hindi", 42);
+internal enum class SpeechModelSpec(val id: String, val label: String, val approxMb: Int, val sha256: String) {
+    EN_IN("vosk-model-small-en-in-0.4", "English (India)", 36, "20663dcac4d5cb783a579c54d98339344a688e4ec6e1b4a4b059fd1235454cc7"),
+    EN_US("vosk-model-small-en-us-0.15", "English (US)", 40, "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498"),
+    HI("vosk-model-small-hi-0.22", "हिन्दी / Hindi", 42, "7c50a10866889f0ac21d912c20537a055a597ed09fc1d3e5bcd798f9f0017e48");
     val url: String get() = "https://alphacephei.com/vosk/models/" + id + ".zip"
 }
 
@@ -56,8 +57,7 @@ internal object OfflineSpeechEngine {
         try {
             check(!PrivacyPolicy.networkLocked(ctx) && !Thread.currentThread().isInterrupted)
             val caps = ctx.getSystemService(ConnectivityManager::class.java).getNetworkCapabilities(network) ?: error("No network")
-            check(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+            check(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
             if (installed(ctx, model)) return
             check(base.isDirectory || base.mkdirs())
             // Previous interrupted install folders contain only public artifacts.
@@ -66,6 +66,7 @@ internal object OfflineSpeechEngine {
             check(stage.mkdirs())
             val zip = File(stage, "model.zip")
             val digest = download(ctx, network, model, zip)
+            check(digest == model.sha256) { "Model archive digest mismatch" }
             val content = File(stage, "content")
             check(content.mkdirs())
             unpack(zip, content, model)
@@ -78,6 +79,53 @@ internal object OfflineSpeechEngine {
             val target = folder(ctx, model)
             if (target.exists()) check(target.deleteRecursively())
             check(extracted.renameTo(target)) { "Model could not be activated" }
+        } finally {
+            stage.deleteRecursively()
+            busy.set(false)
+        }
+    }
+
+    /** Local approved archive import only. Never accepts arbitrary code or unidentified models. */
+    fun importArchive(ctx: Context, model: SpeechModelSpec, uri: Uri) {
+        check(busy.compareAndSet(false, true)) { "Speech engine busy" }
+        val base = root(ctx)
+        val stage = File(base, ".stage-" + UUID.randomUUID().toString())
+        try {
+            check(uri.scheme == "content" && !Thread.currentThread().isInterrupted)
+            check(base.isDirectory || base.mkdirs())
+            check(base.usableSpace >= MAX_COMPRESSED + MAX_EXPANDED + 20L * 1024 * 1024)
+            check(stage.mkdirs())
+            val zip = File(stage, "model.zip")
+            val hash = MessageDigest.getInstance("SHA-256")
+            var total = 0L
+            requireNotNull(ctx.contentResolver.openInputStream(uri)).use { input ->
+                FileOutputStream(zip).use { out ->
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        check(!Thread.currentThread().isInterrupted)
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        check(total <= MAX_COMPRESSED)
+                        out.write(buf, 0, n)
+                        hash.update(buf, 0, n)
+                    }
+                    out.fd.sync()
+                }
+            }
+            val digest = hash.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            check(total > 0 && digest == model.sha256) { "Unapproved archive" }
+            val content = File(stage, "content")
+            check(content.mkdirs())
+            unpack(zip, content, model)
+            val extracted = File(content, model.id)
+            check(structurallyValid(extracted) && !Thread.currentThread().isInterrupted)
+            ready(extracted).writeText(JSONObject().put("version", 1).put("id", model.id)
+                .put("source", "verified local import").put("downloadSha256", digest).put("license", "Apache-2.0").toString())
+            val target = folder(ctx, model)
+            if (installed(ctx, model)) return
+            if (target.exists()) check(target.deleteRecursively())
+            check(extracted.renameTo(target))
         } finally {
             stage.deleteRecursively()
             busy.set(false)

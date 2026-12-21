@@ -18,7 +18,8 @@ internal data class WeatherResult(val place: ResearchPlace, val time: String, va
     val current: Double, val low: Double, val high: Double)
 internal data class ReferenceResult(val title: String, val extract: String, val source: String)
 
-internal enum class ResearchKind { WIKIPEDIA, WEB, CITY, WEATHER }
+internal data class WebResult(val title: String, val description: String, val url: String, val host: String)
+internal enum class ResearchKind { WIKIPEDIA, WEB, CITY, WEATHER, BRAVE }
 internal data class ResearchRequest(val kind: ResearchKind, val query: String, val language: TalkLanguage,
     val place: ResearchPlace? = null)
 
@@ -34,7 +35,7 @@ internal object LiveResearch {
 
     private fun encode(s: String) = URLEncoder.encode(s, "UTF-8")
 
-    private fun get(context: Context, network: Network, url: String): JSONObject {
+    private fun get(context: Context, network: Network, url: String, token: String? = null): JSONObject {
         check(!PrivacyPolicy.networkLocked(context) && !Thread.currentThread().isInterrupted)
         val connection = network.openConnection(URL(url)) as HttpsURLConnection
         connection.connectTimeout = 10000
@@ -42,6 +43,10 @@ internal object LiveResearch {
         connection.instanceFollowRedirects = false
         connection.requestMethod = "GET"
         connection.setRequestProperty("Accept", "application/json")
+        if (token != null) {
+            require(URL(url).host == "api.search.brave.com")
+            connection.setRequestProperty("X-Subscription-Token", token)
+        }
         connection.setRequestProperty("User-Agent", "FELRIA/0.11.0 (https://github.com/llyod71/FELRIA)")
         try {
             check(!PrivacyPolicy.networkLocked(context) && !Thread.currentThread().isInterrupted)
@@ -53,7 +58,7 @@ internal object LiveResearch {
                     if (Thread.currentThread().isInterrupted) throw InterruptedException()
                     val n = input.read(buf)
                     if (n == -1) break
-                    check(bytes.size() + n <= 128 * 1024)
+                    check(bytes.size() + n <= 512 * 1024)
                     bytes.write(buf, 0, n)
                 }
             }
@@ -108,5 +113,23 @@ internal object LiveResearch {
             if (rev <= 0 || extract.isBlank() || title.isBlank()) null
             else page.optInt("index", i + 1) to ReferenceResult(title, extract, "https://" + host + "/w/index.php?oldid=" + rev)
         }.sortedBy { it.first }.take(count).map { it.second }
+    }
+
+    fun web(context: Context, network: Network, req: ResearchRequest, token: String): List<WebResult> {
+        require(PublicQueryGuard.allowed(req.query) && token.isNotBlank())
+        val url = "https://api.search.brave.com/res/v1/web/search?q=" + encode(req.query) +
+            "&count=5&country=IN&text_decorations=false"
+        val data = get(context, network, url, token)
+        val items = data.optJSONObject("web")?.optJSONArray("results") ?: return emptyList()
+        return (0 until items.length()).mapNotNull { i ->
+            val item = items.optJSONObject(i) ?: return@mapNotNull null
+            val link = item.optString("url")
+            val parsed = try { java.net.URI(link) } catch (_: Exception) { return@mapNotNull null }
+            val host = parsed.host ?: return@mapNotNull null
+            if (parsed.scheme != "https" || parsed.userInfo != null || link.length > 2048) return@mapNotNull null
+            val title = android.text.Html.fromHtml(item.optString("title"), android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim().take(180)
+            val description = android.text.Html.fromHtml(item.optString("description"), android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim().take(700)
+            if (title.isBlank()) null else WebResult(title, description, link, host)
+        }.take(5)
     }
 }
