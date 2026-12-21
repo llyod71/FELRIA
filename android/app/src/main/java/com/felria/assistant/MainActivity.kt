@@ -14,8 +14,8 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
-import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.view.View
@@ -38,11 +38,20 @@ class MainActivity : Activity() {
     private lateinit var field: EditText
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private val voiceRequest = 101
+    // Never persist an unlocked session. Every foreground entry starts with the gate.
+    private lateinit var ownerAccess: OwnerAccessGate
+    private lateinit var lockStatus: TextView
+    private var unlocked = false
+    private var resumed = false
+    private var firstPrompt = true
+    private var pendingSuccessAt: Long? = null
+    private var activeDialog: AlertDialog? = null
     private val memory by lazy { LocalMemoryStore(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ownerAccess = OwnerAccessGate(this)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.statusBarColor = background
         window.navigationBarColor = background
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -59,6 +68,85 @@ class MainActivity : Activity() {
                 }
             }
         }
+        showLocked()
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        resumed = true
+        val success = pendingSuccessAt
+        pendingSuccessAt = null
+        if (success != null && SystemClock.elapsedRealtime() - success <= 5000L &&
+            getSystemService(KeyguardManager::class.java).isDeviceSecure) {
+            unlockAssistant()
+        } else if (firstPrompt && !unlocked) {
+            firstPrompt = false
+            window.decorView.post { if (resumed && !unlocked) requestOwnerAccess() }
+        }
+    }
+
+    override fun onPause() {
+        resumed = false
+        pendingSuccessAt = null
+        if (unlocked) {
+            unlocked = false
+            activeDialog?.dismiss()
+            activeDialog = null
+            tts?.stop()
+            field.text.clear()
+            transcript.text = ""
+            response.text = ""
+            showLocked()
+        }
+        super.onPause()
+    }
+
+    private fun showLocked() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(this@MainActivity.background)
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+        }
+        root.addView(label("FELRIA", 34f, Color.WHITE, true))
+        root.addView(VoiceCore(this), LinearLayout.LayoutParams(-1, dp(190)))
+        root.addView(label("Private access locked", 23f, Color.WHITE, true))
+        lockStatus = label("Verify your identity to continue. Voice verification is not yet available.", 15f, muted)
+        root.addView(lockStatus, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(22) })
+        root.addView(actionButton("Verify identity") { requestOwnerAccess() }, LinearLayout.LayoutParams(-1, dp(56)))
+        if (!getSystemService(KeyguardManager::class.java).isDeviceSecure) {
+            root.addView(actionButton("Set up device security") {
+                try { startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
+                catch (_: Exception) { lockStatus.text = "Set up a secure screen lock in Android Settings." }
+            }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(10) })
+        }
+        setContentView(root)
+    }
+
+    private fun requestOwnerAccess() {
+        if (!resumed || unlocked || isFinishing || isDestroyed) return
+        ownerAccess.request(
+            onSuccess = {
+                if (!isFinishing && !isDestroyed) {
+                    if (resumed) unlockAssistant()
+                    else pendingSuccessAt = SystemClock.elapsedRealtime()
+                }
+            },
+            onDenied = { message ->
+                pendingSuccessAt = null
+                if (!unlocked && !isFinishing && !isDestroyed) lockStatus.text = message
+            }
+        )
+    }
+
+    private fun unlockAssistant() {
+        if (!resumed || isFinishing || isDestroyed ||
+            !getSystemService(KeyguardManager::class.java).isDeviceSecure) return
+        unlocked = true
+        showAssistant()
+    }
+
+    private fun showAssistant() {
         val scroll = ScrollView(this).apply { setBackgroundColor(this@MainActivity.background); isFillViewport = true }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -69,11 +157,11 @@ class MainActivity : Activity() {
         root.addView(label("FELRIA", 34f, Color.WHITE, true))
         root.addView(label("Android voice assistant", 15f, muted))
         root.addView(VoiceCore(this), LinearLayout.LayoutParams(-1, dp(210)).apply { topMargin = dp(14) })
-        response = label("How may I assist you, sir?", 23f, Color.WHITE, true)
+        response = label("How may I assist you?", 23f, Color.WHITE, true)
         root.addView(response)
         transcript = label("Ready for a command", 15f, muted)
         root.addView(transcript, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(22) })
-        root.addView(actionButton("Speak a command") { listen() }, LinearLayout.LayoutParams(-1, dp(56)))
+        root.addView(label("Voice commands locked until owner voice verification is available.", 14f, muted))
         field = EditText(this).apply {
             hint = "Type a command"
             setHintTextColor(muted)
@@ -96,43 +184,16 @@ class MainActivity : Activity() {
     }
 
     private fun submit() {
+        if (!unlocked || !resumed) return
         val command = field.text.toString().trim()
-        if (command.isNotEmpty()) {
+        if (unlocked && command.isNotEmpty()) {
             field.text.clear()
             execute(command)
         }
     }
 
-    private fun listen() {
-        tts?.stop()
-        AlertDialog.Builder(this)
-            .setTitle("Voice privacy")
-            .setMessage("Your installed speech recognizer may process audio online. FELRIA does not save your recordings. For private notes, use typed input instead.")
-            .setNegativeButton("Use text", null)
-            .setPositiveButton("Continue") { _, _ -> launchRecognizer() }
-            .show()
-    }
-
-    private fun launchRecognizer() {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to FELRIA")
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-        }
-        try { startActivityForResult(intent, voiceRequest) }
-        catch (_: ActivityNotFoundException) { reply("Voice recognition isn't available. Please type your command.") }
-    }
-
-    @Deprecated("Uses the platform speech activity to support a lightweight first prototype.")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == voiceRequest && resultCode == RESULT_OK) {
-            data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(::execute)
-        }
-    }
-
     private fun execute(raw: String) {
+        if (!unlocked || !resumed) return
         transcript.text = raw
         val command = raw.lowercase(Locale.ROOT)
             .replace(Regex("^\\s*(hey\\s+)?felria[\\s,!:.-]*"), "")
@@ -174,6 +235,7 @@ class MainActivity : Activity() {
     }
 
     private fun confirmMemory(note: String) {
+        if (!unlocked || !resumed) return
         if (note.isBlank() || note.length > 500) {
             reply("Please enter a note between 1 and 500 characters.")
             return
@@ -183,6 +245,7 @@ class MainActivity : Activity() {
             .setMessage("This note will be encrypted on your phone. Do not store passwords, PINs or verification codes.\n\n" + note)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
+                if (!unlocked || !resumed) return@setPositiveButton
                 try {
                     memory.add(note)
                     reply("Memory saved on your device.")
@@ -190,12 +253,11 @@ class MainActivity : Activity() {
                     reply("Memory could not be saved. Existing notes were not overwritten.")
                 }
             }
-        val shown = dialog.create()
-        shown.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        shown.show()
+        present(dialog.create())
     }
 
     private fun showMemory() {
+        if (!unlocked || !resumed) return
         try {
             val notes = memory.read()
             val message = if (notes.isEmpty()) "No saved notes. Type: Remember that followed by a preference or fact."
@@ -205,11 +267,12 @@ class MainActivity : Activity() {
                 .setMessage(message)
                 .setPositiveButton("Close", null)
                 .setNegativeButton("Clear memory") { _, _ ->
-                    AlertDialog.Builder(this)
+                    present(AlertDialog.Builder(this)
                         .setTitle("Delete all private notes?")
                         .setMessage("This cannot be undone. There is no cloud backup.")
                         .setNegativeButton("Cancel", null)
                         .setPositiveButton("Delete") { _, _ ->
+                            if (!unlocked || !resumed) return@setPositiveButton
                             try {
                                 memory.clear()
                                 reply("Private memory cleared.")
@@ -217,29 +280,39 @@ class MainActivity : Activity() {
                                 reply("Memory could not be cleared.")
                             }
                         }
-                        .show()
+                        .create())
                 }.create()
-            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            dialog.show()
+            present(dialog)
         } catch (_: Exception) {
             reply("The private memory vault could not be opened. No notes were changed.")
         }
     }
 
     private fun securityCheck() {
+        if (!unlocked || !resumed) return
         val locked = getSystemService(KeyguardManager::class.java).isDeviceSecure
         val patch = Build.VERSION.SECURITY_PATCH.ifBlank { "Unavailable" }
         val lockStatus = if (locked) "A secure screen lock is set." else "No secure screen lock detected. Configure one before saving sensitive data."
-        AlertDialog.Builder(this)
+        present(AlertDialog.Builder(this)
             .setTitle("Device security check")
             .setMessage("$lockStatus\nAndroid security patch: $patch\n\nThis is a limited settings check, not a malware scan. No conclusion about compromise can be made. Keep Android updates and Play Protect enabled.")
             .setNegativeButton("Close", null)
             .setPositiveButton("Security settings") { _, _ ->
                 open(Intent(Settings.ACTION_SECURITY_SETTINGS), "Opening security settings.")
-            }.show()
+            }.create())
+    }
+
+    private fun present(dialog: AlertDialog) {
+        if (!unlocked || !resumed) return
+        activeDialog?.dismiss()
+        activeDialog = dialog
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.setOnDismissListener { if (activeDialog === dialog) activeDialog = null }
+        dialog.show()
     }
 
     private fun volume(direction: Int, message: String) {
+        if (!unlocked || !resumed) return
         val audio = getSystemService(AudioManager::class.java)
         try {
             audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
@@ -248,6 +321,7 @@ class MainActivity : Activity() {
     }
 
     private fun open(intent: Intent, message: String) {
+        if (!unlocked || !resumed) return
         try {
             startActivity(intent)
             reply(message)
@@ -256,6 +330,7 @@ class MainActivity : Activity() {
     }
 
     private fun reply(message: String) {
+        if (!unlocked || !resumed) return
         response.text = message
         if (ttsReady) tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "felria-reply")
     }
@@ -286,6 +361,8 @@ class MainActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        ownerAccess.cancel()
+        activeDialog?.dismiss()
         tts?.stop()
         tts?.shutdown()
         tts = null

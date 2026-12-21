@@ -3,15 +3,15 @@
 ## Local-first data
 - Use no-backup app-internal storage for private records and Android Keystore-backed authenticated encryption. Explicit notes are the initial local-memory feature; do not log everything said or capture raw call audio.
 - Disable automatic cloud backup and device-transfer backup through app configuration. Provide user-controlled deletion. No automatic cloud upload, account, or remote database required.
-- Until an independent speech engine is built, the installed system recognizer may process voice remotely. Warn before starting it; prefer offline recognition where supported. For sensitive note entry use typed input. Never send private memory to a third-party AI by default.
+- The earlier prototype delegated speech-to-text to an installed recognizer that could process audio remotely. v0.3.0 disables speech input until local owner voice verification is available. For sensitive note entry use typed input. Never send private memory to a third-party AI by default.
 - Optional web research uses permitted services, with clear disclosure and only necessary query data; no private conversation sync or sending contact lists, call contents, or credentials.
 - Model inference should increasingly run locally. If resource-intensive nonpersonal model training is needed on external compute, it must be an opt-in process with clear data and cost limits; personal memory stays local. Uninstalling the app or losing the phone may mean losing notes and model files. Future optional encrypted local export must be user-initiated.
 
 ## Initial hardening
-The starter now has cleartext-denial network settings, backup exclusions, explicit local memory consent and an encrypted memory vault. No INTERNET permission is declared yet. Installed recognizer engines and applications launched by FELRIA have their own behavior. TTS selects an advertised offline voice only; if no suitable offline voice is installed, replies are displayed as text.
+The starter now has cleartext-denial network settings, backup exclusions, explicit local memory consent and an encrypted memory vault. No INTERNET permission is declared yet. Applications launched by FELRIA have their own behavior. TTS selects an advertised offline voice only; if no suitable offline voice is installed, replies are displayed as text.
 
 ## Owner verification
-See [owner-only voice interaction](owner-voice-verification.md). Use local voice matching as a command gate, with Android authentication for sensitive actions and voice enrollment. Do not rely on voice alone as strong authentication.
+See [owner-only voice interaction](owner-voice-verification.md). v0.3.0 uses a system-authenticated, fail-closed entry screen, relocks on pause and blocks screen capture. Future local voice matching will gate spoken requests, with Android authentication for private app entry, sensitive actions and voice enrollment. Do not rely on voice alone as strong authentication.
 
 ## Threat monitoring: phased defensive scope
 - Initial check: report whether a secure screen lock is configured and the installed security patch date. These checks do NOT establish that the device is uncompromised.
@@ -29,4 +29,4 @@ References:
 - https://developer.android.com/training/package-visibility
 - https://support.google.com/android/answer/2812853
 
-Status: Initial hardening and encrypted note storage are source-code changes; test APK and device validation are required. Advanced threat detection is future work.
+Status: Initial hardening, encrypted note storage and the v0.3.0 app entry gate are source-code changes; test APK and device validation are required. Advanced threat detection is future work.
