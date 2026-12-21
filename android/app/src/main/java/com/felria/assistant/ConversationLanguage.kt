@@ -50,6 +50,13 @@ internal object ConversationLanguage {
             text.contains(Regex("score|win|won|wins|winning|result|आज|जीत|स्कोर|আজ|জিত|স্কোর|ফলাফল"))) ||
             text.startsWith("search web ") || text.startsWith("google ") ||
             text.startsWith("इंटरनेट पर खोजो ") || text.startsWith("ইন্টারনেটে খোঁজো ")
+    fun weatherCity(text: String): String? =
+        Regex("(?:weather|temperature|how cold)(?: is it| today)? in (.+?)(?: today| now)?$").find(text)
+            ?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() && it.length <= 120 }
+
+    fun webQuery(text: String): String = listOf("search web ", "google ", "इंटरनेट पर खोजो ", "ইন্টারনেটে খোঁজো ")
+        .firstOrNull { text.startsWith(it) }?.let { text.removePrefix(it).trim() } ?: text
+
     fun wikiTopic(text: String): Boolean = listOf("who is ", "what is ", "tell me about ", "search wikipedia ",
         "विकिपीडिया ", "क्या है ", "कौन है ", "উইকিপিডিয়া ", "সম্পর্কে বলো ").any { text.startsWith(it) }
 

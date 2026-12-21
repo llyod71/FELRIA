@@ -56,6 +56,11 @@ class MainActivity : Activity() {
     private lateinit var response: TextView
     private lateinit var field: EditText
     private lateinit var voiceCore: VoiceCore
+    private lateinit var resultDetails: LinearLayout
+    private lateinit var answerScroll: ScrollView
+    private val cardSurface = Color.rgb(23, 35, 52)
+    private val secondarySurface = Color.rgb(31, 45, 65)
+    private val lilac = Color.rgb(190, 172, 255)
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var localVoice: MediaPlayer? = null
@@ -170,6 +175,7 @@ class MainActivity : Activity() {
         if (::field.isInitialized) field.text.clear()
         if (::transcript.isInitialized) transcript.text = ""
         if (::response.isInitialized) response.text = ""
+        clearAnswerDetails()
         showLocked()
     }
 
@@ -231,68 +237,182 @@ class MainActivity : Activity() {
             return
         }
         try { KnowledgeJournal.ensureLowPowerSchedule(this) } catch (_: Exception) {}
-        val scroll = ScrollView(this).apply { setBackgroundColor(this@MainActivity.background); isFillViewport = true }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(20), dp(16), dp(20), dp(24))
+            setBackgroundColor(this@MainActivity.background)
+            setPadding(dp(16), dp(10), dp(16), dp(12))
+            isFocusableInTouchMode = true
         }
-        scroll.addView(root)
-        root.addView(label("FELRIA", 34f, Color.WHITE, true))
-        root.addView(label("Android voice assistant", 15f, muted))
-        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        controls.addView(actionButton("Tap to speak") { openVoiceInput() }, LinearLayout.LayoutParams(0, dp(54), 1f).apply { rightMargin = dp(4) })
-        controls.addView(actionButton("Hear FELRIA") { hearFelria() }, LinearLayout.LayoutParams(0, dp(54), 1f).apply { leftMargin = dp(4) })
-        root.addView(controls, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
-        val voiceToggle = actionButton(if (voiceRepliesEnabled()) "Voice replies: ON" else "Voice replies: OFF") {}
-        voiceToggle.setOnClickListener {
-            val enabled = !voiceRepliesEnabled()
-            voicePrefs.edit().putBoolean("replies_enabled", enabled).apply()
-            voiceToggle.text = if (enabled) "Voice replies: ON" else "Voice replies: OFF"
-            if (!enabled) stopSpeechPlayback()
+        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        brand.addView(leftLabel("FELRIA", 26f, Color.WHITE, true))
+        brand.addView(leftLabel("Private assistant", 12f, lilac))
+        header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(secondaryButton("Tools") { showAssistantTools() }, LinearLayout.LayoutParams(dp(88), dp(48)))
+        root.addView(header, LinearLayout.LayoutParams(-1, -2))
+        answerScroll = ScrollView(this).apply {
+            isFillViewport = true
+            clipToPadding = false
+            setPadding(0, dp(8), 0, dp(8))
         }
-        root.addView(voiceToggle, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(6) })
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        answerScroll.addView(content)
+        root.addView(answerScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = rounded(cardSurface, dp(24))
+        }
         voiceCore = VoiceCore(this)
-        root.addView(voiceCore, LinearLayout.LayoutParams(-1, dp(116)).apply { topMargin = dp(6) })
+        hero.addView(voiceCore, LinearLayout.LayoutParams(dp(82), dp(82)))
+        val heroText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), 0, dp(4), 0) }
+        heroText.addView(leftLabel("I'm here, Master.", 20f, Color.WHITE, true))
+        heroText.addView(leftLabel("Ask me a question or give me a command.", 13f, muted))
+        hero.addView(heroText, LinearLayout.LayoutParams(0, -2, 1f))
+        content.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+
+        transcript = leftLabel("", 16f, Color.WHITE).apply {
+            background = rounded(secondarySurface, dp(18))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            visibility = View.GONE
+        }
+        content.addView(transcript, LinearLayout.LayoutParams(-1, -2).apply { leftMargin = dp(24); bottomMargin = dp(10) })
+        val answer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+            background = rounded(cardSurface, dp(22))
+        }
+        answer.addView(leftLabel("FELRIA", 12f, cyan, true))
         val learned = try { KnowledgeJournal.hasUnread(this) } catch (_: Exception) { false }
-        response = label(if (learned) "I found something new! Shall we explore it?" else "How may I assist you?", 23f, Color.WHITE, true)
-        root.addView(response)
-        transcript = label("Ready for a command", 15f, muted)
-        root.addView(transcript, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(22) })
-        root.addView(label("Tap to speak offline, review the words, then tap Send. Wake word and voice-only commands are locked.", 14f, muted))
+        response = leftLabel(if (learned) "I found something new! Shall we explore it?" else "What would you like to know?", 19f, Color.WHITE)
+        response.setLineSpacing(dp(4).toFloat(), 1f)
+        answer.addView(response, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        resultDetails = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        answer.addView(resultDetails, LinearLayout.LayoutParams(-1, -2))
+        content.addView(answer, LinearLayout.LayoutParams(-1, -2))
+        val shortcuts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        shortcuts.addView(secondaryButton("Weather") { researchInput(ResearchKind.CITY, TalkLanguage.EN) }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(4) })
+        shortcuts.addView(secondaryButton("Look up") { researchInput(ResearchKind.WIKIPEDIA, TalkLanguage.EN) }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(4) })
+        content.addView(shortcuts, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        cancelWaitingButton = secondaryButton("Cancel waiting internet request") { cancelWaitingResearch(true) }
+        cancelWaitingButton.visibility = if (PendingResearchQueue.peek() != null) View.VISIBLE else View.GONE
+        content.addView(cancelWaitingButton, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
+
+        val composer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(10), dp(10), dp(8))
+            background = rounded(cardSurface, dp(24), secondarySurface)
+        }
+        val inputRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         field = ProtectedEditText(this).apply {
-            hint = "Type or speak a command"
+            hint = "Ask FELRIA..."
             setHintTextColor(muted)
             setTextColor(Color.WHITE)
             setSingleLine(true)
+            textSize = 16f
+            filters = arrayOf(InputFilter.LengthFilter(500))
             imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             protectPrivateInput(this)
-            setPadding(dp(16), dp(8), dp(16), dp(8))
-            background = rounded(Color.rgb(18, 34, 47), dp(14), cyan)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = rounded(backgroundColorForField(), dp(16))
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEND) { submit(); true } else false
             }
         }
-        root.addView(field, LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(14) })
-        root.addView(actionButton("Send") { submit() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
-        root.addView(actionButton("Private memory") { showMemory() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(12) })
-        root.addView(actionButton("Security check") { securityCheck() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
-        root.addView(actionButton("Learning journal") { showLearningJournal() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
-        root.addView(actionButton("Upgrade key & features") { showUpgradeKey() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
-        root.addView(actionButton("Choose voice") { showVoiceOptions() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
-        root.addView(actionButton("Owner voice practice") { openVoicePractice() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
-        root.addView(actionButton("Offline speech models") { openOfflineSpeechLab() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
-        root.addView(actionButton("Online research") { showResearchTools() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
-        cancelWaitingButton = actionButton("Cancel waiting internet request") { cancelWaitingResearch(true) }
-        cancelWaitingButton.visibility = if (PendingResearchQueue.peek() != null) View.VISIBLE else View.GONE
-        root.addView(cancelWaitingButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
-        root.addView(actionButton("Battery & hands-free") { showPowerStatus() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
-        root.addView(actionButton("Privacy shield") { showPrivacyShield() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
-        root.addView(label("Try: Open YouTube · Volume down · Remember that …", 14f, muted),
-            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
-        setContentView(scroll)
+        inputRow.addView(field, LinearLayout.LayoutParams(0, dp(52), 1f).apply { rightMargin = dp(6) })
+        inputRow.addView(actionButton("Send") { submit() }, LinearLayout.LayoutParams(dp(76), dp(52)))
+        composer.addView(inputRow, LinearLayout.LayoutParams(-1, -2))
+        val voiceRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        voiceRow.addView(actionButton("Tap to speak") { openVoiceInput() }, LinearLayout.LayoutParams(0, dp(50), 1f).apply { rightMargin = dp(4) })
+        voiceRow.addView(secondaryButton("Hear FELRIA") { hearFelria() }, LinearLayout.LayoutParams(0, dp(50), 1f).apply { leftMargin = dp(4) })
+        composer.addView(voiceRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
+        composer.addView(label("Offline voice • Review words before sending", 12f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        root.addView(composer, LinearLayout.LayoutParams(-1, -2))
+        setContentView(root)
+        root.requestFocus()
         window.decorView.post { resumePendingResearch() }
+    }
+
+    private fun backgroundColorForField() = Color.rgb(10, 21, 35)
+
+    private fun secondaryButton(text: String, action: () -> Unit) = actionButton(text, action).apply {
+        setTextColor(Color.WHITE)
+        textSize = 14f
+        background = rounded(secondarySurface, dp(14))
+    }
+
+    private fun leftLabel(text: String, size: Float, color: Int, bold: Boolean = false) =
+        label(text, size, color, bold).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setTextIsSelectable(false)
+            setLineSpacing(dp(2).toFloat(), 1f)
+        }
+
+    private fun clearAnswerDetails() {
+        if (::resultDetails.isInitialized) resultDetails.removeAllViews()
+    }
+
+    private fun addAnswerCard(title: String, body: String, sourceText: String? = null,
+                              actionTitle: String? = null, action: (() -> Unit)? = null) {
+        if (!unlocked || !resumed || !versionApproved || !::resultDetails.isInitialized) return
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(secondarySurface, dp(18))
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        card.addView(leftLabel(title, 17f, Color.WHITE, true))
+        if (body.isNotBlank()) card.addView(leftLabel(body, 15f, Color.WHITE), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        if (sourceText != null) card.addView(leftLabel(sourceText, 12f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        if (actionTitle != null && action != null) {
+            card.addView(secondaryButton(actionTitle, action).apply { setTextColor(cyan); background = rounded(cardSurface, dp(12)) },
+                LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
+        }
+        resultDetails.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+    }
+
+    private fun showAssistantTools() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val items = arrayOf(
+            if (voiceRepliesEnabled()) "Voice replies: ON – turn off" else "Voice replies: OFF – turn on",
+            "Choose voice", "Offline speech models", "Owner voice practice", "Online research",
+            "Private memory", "Learning journal", "Privacy shield", "Security check",
+            "Upgrade key & features", "Battery & hands-free", "Clear current conversation"
+        )
+        present(AlertDialog.Builder(this).setTitle("FELRIA tools")
+            .setItems(items) { _, index ->
+                if (!unlocked || !resumed || !versionApproved) return@setItems
+                when (index) {
+                    0 -> {
+                        val enabled = !voiceRepliesEnabled()
+                        voicePrefs.edit().putBoolean("replies_enabled", enabled).apply()
+                        if (!enabled) stopSpeechPlayback()
+                        android.widget.Toast.makeText(this, if (enabled) "Voice replies on" else "Voice replies off", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    1 -> showVoiceOptions()
+                    2 -> openOfflineSpeechLab()
+                    3 -> openVoicePractice()
+                    4 -> showResearchTools()
+                    5 -> showMemory()
+                    6 -> showLearningJournal()
+                    7 -> showPrivacyShield()
+                    8 -> securityCheck()
+                    9 -> showUpgradeKey()
+                    10 -> showPowerStatus()
+                    11 -> {
+                        cancelResearch()
+                        cancelWaitingResearch(false)
+                        stopSpeechPlayback()
+                        field.text.clear()
+                        transcript.text = ""
+                        transcript.visibility = View.GONE
+                        clearAnswerDetails()
+                        response.text = "What would you like to know?"
+                    }
+                }
+            }.setNegativeButton("Close", null).create())
     }
 
     private fun showActivationScreen() {
@@ -325,6 +445,10 @@ class MainActivity : Activity() {
     private fun execute(raw: String) {
         if (!unlocked || !resumed || !versionApproved) return
         transcript.text = raw
+        transcript.visibility = View.VISIBLE
+        clearAnswerDetails()
+        response.text = "Ready for your next request."
+        if (::answerScroll.isInitialized) answerScroll.scrollTo(0, 0)
         cancelResearch()
         replyLanguage = TalkLanguage.detect(raw)
         val original = ConversationLanguage.canonical(raw)
@@ -354,8 +478,16 @@ class MainActivity : Activity() {
                 "I'm sorry you're feeling that way. Would you like to tell me what's on your mind?",
                 "सुनकर दुख हुआ। क्या तुम बताना चाहोगे कि मन में क्या चल रहा है?",
                 "শুনে খারাপ লাগল। তুমি চাইলে আমাকে বলতে পারো তোমার মনে কী চলছে।"))
-            ConversationLanguage.weather(original) -> researchInput(ResearchKind.CITY, l)
-            ConversationLanguage.webTopic(original) -> askResearch(ResearchRequest(ResearchKind.WEB, original, l))
+            command in listOf("what time is it", "current time", "time now", "what is the time", "अभी कितने बजे हैं", "এখন কয়টা বাজে") ->
+                reply(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date()))
+            command in listOf("what is the date", "today's date", "what day is it", "date today", "आज कौन सी तारीख है", "আজ কত তারিখ") ->
+                reply(DateFormat.getDateInstance(DateFormat.FULL).format(Date()))
+            ConversationLanguage.weather(original) -> {
+                val city = ConversationLanguage.weatherCity(original)
+                if (city == null) researchInput(ResearchKind.CITY, l)
+                else askResearch(ResearchRequest(ResearchKind.CITY, city, l))
+            }
+            ConversationLanguage.webTopic(original) -> askResearch(ResearchRequest(ResearchKind.WEB, ConversationLanguage.webQuery(original), l))
             ConversationLanguage.wikiTopic(original) -> askResearch(ResearchRequest(ResearchKind.WIKIPEDIA, ConversationLanguage.wikiQuery(original), l))
             command in listOf("open youtube", "launch youtube") -> {
                 val intent = packageManager.getLaunchIntentForPackage("com.google.android.youtube")
@@ -398,7 +530,7 @@ class MainActivity : Activity() {
         val l = replyLanguage
         present(AlertDialog.Builder(this)
             .setTitle("Online research")
-            .setItems(arrayOf("Weather by city", "Wikipedia reference", "Live web search (browser)")) { _, i ->
+            .setItems(arrayOf("Weather by city", "Wikipedia reference", "Search related public references")) { _, i ->
                 if (unlocked && resumed && versionApproved) researchInput(
                     listOf(ResearchKind.CITY, ResearchKind.WIKIPEDIA, ResearchKind.WEB)[i], l)
             }.setNegativeButton("Cancel", null).create())
@@ -439,7 +571,7 @@ class MainActivity : Activity() {
         val provider = when (request.kind) {
             ResearchKind.CITY, ResearchKind.WEATHER -> "Open-Meteo"
             ResearchKind.WIKIPEDIA -> "Wikipedia"
-            ResearchKind.WEB -> "Google Search in your browser"
+            ResearchKind.WEB -> "Wikipedia (related references, not live general web results)"
         }
         val l = request.language
         // A separately reviewed public query, never a private transcript or conversation history.
@@ -680,13 +812,12 @@ class MainActivity : Activity() {
         val network = LiveResearch.network(this)
         if (network == null) { showInternetNeeded(request); return }
         val l = request.language
-        if (request.kind == ResearchKind.WEB) {
-            val uri = Uri.parse("https://www.google.com/search").buildUpon().appendQueryParameter("q", request.query).build()
-            open(Intent(Intent.ACTION_VIEW, uri), l.text("Opening current search results in your browser.", "ताज़ा खोज परिणाम ब्राउज़र में खोल रही हूँ।", "ব্রাউজারে বর্তমান অনুসন্ধানের ফলাফল খুলছি।"))
-            return
-        }
         cancelResearch()
         val serial = ++researchSerial
+        clearAnswerDetails()
+        transcript.text = request.query
+        transcript.visibility = View.VISIBLE
+        if (::answerScroll.isInitialized) answerScroll.scrollTo(0, 0)
         response.text = l.text("Looking that up…", "खोज रही हूँ…", "খুঁজে দেখছি…")
         val worker = Thread {
             try {
@@ -694,7 +825,7 @@ class MainActivity : Activity() {
                     ResearchKind.CITY -> LiveResearch.places(applicationContext, network, request)
                     ResearchKind.WEATHER -> LiveResearch.weather(applicationContext, network, requireNotNull(request.place))
                     ResearchKind.WIKIPEDIA -> LiveResearch.wiki(applicationContext, network, request)
-                    ResearchKind.WEB -> null
+                    ResearchKind.WEB -> LiveResearch.references(applicationContext, network, request, 4)
                 }
                 runOnUiThread {
                     if (serial != researchSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) return@runOnUiThread
@@ -705,8 +836,11 @@ class MainActivity : Activity() {
                             showPlaceChoices((result as? List<ResearchPlace>).orEmpty(), l)
                         }
                         ResearchKind.WEATHER -> showWeatherResult(result as WeatherResult, l)
-                        ResearchKind.WIKIPEDIA -> showWikiResult(result as? ReferenceResult, l)
-                        else -> Unit
+                        ResearchKind.WIKIPEDIA -> showWikiResult(result as? ReferenceResult, request)
+                        ResearchKind.WEB -> {
+                            @Suppress("UNCHECKED_CAST")
+                            showReferenceResults((result as? List<ReferenceResult>).orEmpty(), request)
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -714,9 +848,12 @@ class MainActivity : Activity() {
                     if (serial == researchSerial && unlocked && resumed && versionApproved) {
                         researchThread = null
                         if (LiveResearch.network(this) == null) showInternetNeeded(request)
-                        else reply(l.text("I couldn't reach the source. I won't invent an answer. Please try again.",
-                            "स्रोत से जानकारी नहीं मिल सकी। मैं अनुमान नहीं लगाऊँगी। फिर कोशिश करो।",
-                            "তথ্যের উৎসে পৌঁছাতে পারিনি। আন্দাজ করে বলব না। আবার চেষ্টা করো।"))
+                        else {
+                            reply(l.text("I couldn't reach the source. I won't invent an answer. Please try again.",
+                                "स्रोत से जानकारी नहीं मिल सकी। मैं अनुमान नहीं लगाऊँगी। फिर कोशिश करो।",
+                                "তথ্যের উৎসে পৌঁছাতে পারিনি। আন্দাজ করে বলব না। আবার চেষ্টা করো।"))
+                            if (request.kind == ResearchKind.WEB || request.kind == ResearchKind.WIKIPEDIA) addWebSearchChoice(request)
+                        }
                     }
                 }
             }
@@ -727,12 +864,13 @@ class MainActivity : Activity() {
 
     private fun showPlaceChoices(places: List<ResearchPlace>, l: TalkLanguage) {
         if (places.isEmpty()) { reply(l.text("I couldn't find that city. Try a nearby city or English spelling.", "वह शहर नहीं मिला। पास का शहर या अंग्रेज़ी नाम लिखो।", "শহরটি খুঁজে পাইনি। কাছের শহর বা ইংরেজি নাম লিখে চেষ্টা করো।")); return }
-        present(AlertDialog.Builder(this)
-            .setTitle(l.text("Select your city", "अपना शहर चुनो", "শহর নির্বাচন করো"))
-            .setItems(places.map { it.display }.toTypedArray()) { _, index ->
-                val place = places[index]
-                if (unlocked && resumed && versionApproved) performResearch(ResearchRequest(ResearchKind.WEATHER, place.display, l, place))
-            }.setNegativeButton("Cancel", null).create())
+        reply(l.text("Which city did you mean?", "कौन-सा शहर?", "কোন শহরটি?"))
+        places.forEach { place ->
+            addAnswerCard(place.name, listOf(place.region, place.country).filter { it.isNotBlank() }.distinct().joinToString(", "),
+                actionTitle = "Choose city", action = {
+                    if (unlocked && resumed && versionApproved) performResearch(ResearchRequest(ResearchKind.WEATHER, place.display, l, place))
+                })
+        }
     }
 
     private fun showWeatherResult(result: WeatherResult, l: TalkLanguage) {
@@ -744,23 +882,75 @@ class MainActivity : Activity() {
             "${result.place.display} में अभी तापमान $now°C है। आज का अनुमान $low°C से $high°C तक है।",
             "${result.place.display}-এ এখন তাপমাত্রা $now°C। আজ $low°C থেকে $high°C থাকার পূর্বাভাস।")
         reply(message, publicSpeech = true)
-        present(AlertDialog.Builder(this)
-            .setTitle(l.text("Today's temperature", "आज का तापमान", "আজকের তাপমাত্রা"))
-            .setMessage(message + "\n\nLocal time: " + result.time + "\nForecast date: " + result.day +
-                "\nSource: Open-Meteo • https://open-meteo.com/ • CC BY 4.0. Forecasts are estimates.")
-            .setPositiveButton("Close", null).create())
+        if (!::resultDetails.isInitialized) return
+        val weather = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(secondarySurface, dp(20))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        weather.addView(leftLabel(result.place.display, 16f, Color.WHITE, true))
+        weather.addView(leftLabel("$now°C", 46f, cyan, true))
+        weather.addView(leftLabel(l.text("CURRENT TEMPERATURE", "वर्तमान तापमान", "বর্তমান তাপমাত্রা"), 12f, muted))
+        val range = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(12), 0, dp(10)) }
+        listOf(l.text("Low", "न्यूनतम", "সর্বনিম্ন") to "$low°C", l.text("High", "अधिकतम", "সর্বোচ্চ") to "$high°C").forEach { (name, value) ->
+            val part = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            part.addView(leftLabel(name, 13f, muted))
+            part.addView(leftLabel(value, 24f, Color.WHITE, true))
+            range.addView(part, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        weather.addView(range)
+        weather.addView(leftLabel("Local time: ${result.time}\nForecast date: ${result.day}\nOpen-Meteo · CC BY 4.0 · Forecasts are estimates.", 12f, muted))
+        weather.addView(secondaryButton("View source") { open(Intent(Intent.ACTION_VIEW, Uri.parse("https://open-meteo.com/")), "Opening the weather source.") },
+            LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
+        resultDetails.addView(weather, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
     }
 
-    private fun showWikiResult(result: ReferenceResult?, l: TalkLanguage) {
-        if (result == null) { reply(l.text("I couldn't find a reference. Try a different topic.", "जानकारी नहीं मिली। दूसरा विषय आज़माओ।", "তথ্য খুঁজে পাইনি। অন্য বিষয় চেষ্টা করো।")); return }
+    private fun showWikiResult(result: ReferenceResult?, request: ResearchRequest) {
+        val l = request.language
+        if (result == null) {
+            reply(l.text("I couldn't find a reference. Try another topic.", "जानकारी नहीं मिली। दूसरा विषय आज़माओ।", "তথ্য খুঁজে পাইনি। অন্য বিষয় চেষ্টা করো।"))
+            addWebSearchChoice(request)
+            return
+        }
         reply(result.title + ". " + result.extract, publicSpeech = true)
-        present(AlertDialog.Builder(this)
-            .setTitle(result.title)
-            .setMessage(result.extract + "\n\nWikipedia reference (not independently verified):\n" + result.source +
-                "\nCC BY-SA 4.0; see article and history for attribution.")
-            .setNegativeButton("Close", null)
-            .setPositiveButton("Open source") { _, _ -> open(Intent(Intent.ACTION_VIEW, Uri.parse(result.source)), "Opening the reference.") }
-            .create())
+        addAnswerCard(result.title, "", "Wikipedia · Reference extract, not independently verified · CC BY-SA 4.0",
+            "Read source") { open(Intent(Intent.ACTION_VIEW, Uri.parse(result.source)), "Opening the reference.") }
+        addWebSearchChoice(request)
+    }
+
+    private fun showReferenceResults(results: List<ReferenceResult>, request: ResearchRequest) {
+        val l = request.language
+        reply(if (results.isEmpty()) l.text("I couldn't find relevant reference articles. You can try a broader web search below.",
+            "संबंधित लेख नहीं मिले। नीचे व्यापक वेब खोज आज़माओ।", "প্রাসঙ্গিক নিবন্ধ পাইনি। নিচে আরও বিস্তৃত ওয়েব অনুসন্ধান করতে পারো।")
+        else l.text("Here are related Wikipedia references. These are not real-time match scores or verified breaking news.",
+            "ये संबंधित विकिपीडिया लेख हैं। ये लाइव मैच स्कोर या सत्यापित ताज़ा खबरें नहीं हैं।",
+            "এগুলি সম্পর্কিত উইকিপিডিয়া নিবন্ধ। এগুলি সরাসরি ম্যাচের স্কোর বা যাচাই করা সাম্প্রতিক খবর নয়।"))
+        results.forEach { result ->
+            addAnswerCard(result.title, result.extract, "Wikipedia · CC BY-SA 4.0", "Read source") {
+                open(Intent(Intent.ACTION_VIEW, Uri.parse(result.source)), "Opening the reference.")
+            }
+        }
+        addWebSearchChoice(request)
+    }
+
+    private fun addWebSearchChoice(request: ResearchRequest) {
+        addAnswerCard("Need newer or wider results?", "A general web search opens your browser. Only the separately approved public query will be sent.",
+            actionTitle = "Search the web") {
+            if (!unlocked || !resumed || !versionApproved || PrivacyPolicy.networkLocked(this)) {
+                reply("Network Lockdown is active. Web search is disabled.")
+            } else {
+                present(AlertDialog.Builder(this)
+                    .setTitle("Open a public Google search?")
+                    .setMessage("Google and your browser will receive this public query. No conversation history or memories are included.\n\n" + request.query)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Open browser") { _, _ ->
+                        if (!unlocked || !resumed || !versionApproved || PrivacyPolicy.networkLocked(this) ||
+                            !PublicQueryGuard.allowed(request.query)) return@setPositiveButton
+                        val uri = Uri.parse("https://www.google.com/search").buildUpon().appendQueryParameter("q", request.query).build()
+                        open(Intent(Intent.ACTION_VIEW, uri), "Opening your approved public search in the browser.")
+                    }.create())
+            }
+        }
     }
 
     private fun confirmMemory(note: String) {
@@ -1409,6 +1599,7 @@ class MainActivity : Activity() {
     private fun hearFelria() {
         if (!unlocked || !resumed || !versionApproved) return
         val sample = "Hello, Master. I'm FELRIA. It's lovely to hear from you."
+        clearAnswerDetails()
         response.text = sample
         stopSpeechPlayback()
         if (!speakBundled("felria_voice_sample")) {
@@ -1420,6 +1611,7 @@ class MainActivity : Activity() {
 
     private fun reply(message: String, publicSpeech: Boolean = false) {
         if (!unlocked || !resumed) return
+        clearAnswerDetails()
         response.text = message
         stopSpeechPlayback()
         if (!voiceRepliesEnabled()) return

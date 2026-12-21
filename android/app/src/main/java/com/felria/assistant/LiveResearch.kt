@@ -42,7 +42,7 @@ internal object LiveResearch {
         connection.instanceFollowRedirects = false
         connection.requestMethod = "GET"
         connection.setRequestProperty("Accept", "application/json")
-        connection.setRequestProperty("User-Agent", "FELRIA/0.6.0 (https://github.com/llyod71/FELRIA)")
+        connection.setRequestProperty("User-Agent", "FELRIA/0.11.0 (https://github.com/llyod71/FELRIA)")
         try {
             check(!PrivacyPolicy.networkLocked(context) && !Thread.currentThread().isInterrupted)
             check(connection.responseCode == 200)
@@ -89,17 +89,24 @@ internal object LiveResearch {
         return WeatherResult(place, now.getString("time"), day.getJSONArray("time").getString(0), current, low, high)
     }
 
-    fun wiki(context: Context, network: Network, req: ResearchRequest): ReferenceResult? {
+    fun wiki(context: Context, network: Network, req: ResearchRequest): ReferenceResult? =
+        references(context, network, req, 1).firstOrNull()
+
+    /** Plain text from the public MediaWiki API; no web scraping, HTML or executable content. */
+    fun references(context: Context, network: Network, req: ResearchRequest, limit: Int): List<ReferenceResult> {
         require(PublicQueryGuard.allowed(req.query))
+        val count = limit.coerceIn(1, 4)
         val host = req.language.code + ".wikipedia.org"
-        val data = get(context, network, "https://" + host + "/w/api.php?action=query&generator=search&gsrnamespace=0&gsrlimit=1&gsrsearch=" +
-            encode(req.query) + "&prop=extracts%7Cinfo&exintro=1&explaintext=1&exchars=700&format=json&formatversion=2")
-        val array = data.optJSONObject("query")?.optJSONArray("pages") ?: return null
-        if (array.length() == 0) return null
-        val page = array.getJSONObject(0)
-        val rev = page.optLong("lastrevid")
-        val extract = page.optString("extract").trim().take(700)
-        if (rev <= 0 || extract.isBlank()) return null
-        return ReferenceResult(page.getString("title").take(180), extract, "https://" + host + "/w/index.php?oldid=" + rev)
+        val data = get(context, network, "https://" + host + "/w/api.php?action=query&generator=search&gsrnamespace=0&gsrlimit=" + count + "&gsrsearch=" +
+            encode(req.query) + "&prop=extracts%7Cinfo&exintro=1&explaintext=1&exchars=700&exlimit=" + count + "&format=json&formatversion=2")
+        val pages = data.optJSONObject("query")?.optJSONArray("pages") ?: return emptyList()
+        return (0 until pages.length()).mapNotNull { i ->
+            val page = pages.optJSONObject(i) ?: return@mapNotNull null
+            val rev = page.optLong("lastrevid")
+            val extract = page.optString("extract").trim().take(700)
+            val title = page.optString("title").trim().take(180)
+            if (rev <= 0 || extract.isBlank() || title.isBlank()) null
+            else page.optInt("index", i + 1) to ReferenceResult(title, extract, "https://" + host + "/w/index.php?oldid=" + rev)
+        }.sortedBy { it.first }.take(count).map { it.second }
     }
 }
