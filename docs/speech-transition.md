@@ -26,3 +26,6 @@ The owner requires that Wispr Flow and other services never receive private dial
 - https://developer.android.com/reference/android/media/AudioRecord
 
 The first 30-day period is a development and evaluation target, not mandatory training from Wispr or a guarantee of accuracy, independence or human-like understanding.
+
+## v0.9.0 local recognition implementation
+The Vosk Android runtime (Apache-2.0) is now integrated for deliberate foreground test transcription with approved official small English/Hindi models. This is not vendor-output training or proprietary model distillation. See [offline speech](offline-speech.md); no voice authorization or hotword yet, and no Bengali model bundled. The owner must validate results on the phone before enabling further functionality.

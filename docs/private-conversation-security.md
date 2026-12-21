@@ -30,3 +30,6 @@ References:
 - https://developer.android.com/reference/android/view/inputmethod/EditorInfo#IME_FLAG_NO_PERSONALIZED_LEARNING
 - https://developer.android.com/reference/android/view/View#setImportantForContentCapture(int)
 - https://wisprflow.ai/data-controls
+
+## v0.9.0 offline speech test
+Uses a pinned-version Vosk Android runtime and optional explicit download of official public model artifacts from alphacephei.com. Model downloads disclose normal network metadata, not voice, personal data, keys or conversation history; Network Lockdown prevents downloads but not local inference. Model installation uses fixed URLs, no redirects, caps, safe extraction and private no-backup storage. Upstream signed hash verification, dependency review, production signing and device security testing remain necessary. Recognition receives only deliberate foreground PCM and displays a private transient transcript. No cloud ASR, no saving or command execution. The debug APK remains unsuitable for sensitive private speech.

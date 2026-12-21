@@ -59,9 +59,15 @@ After Android authentication and version activation, Owner voice practice requir
 - Private reply content is displayed only in the prototype, not submitted to any external system TTS engine. Explicitly approved public reference/weather results and fixed nonprivate notices may still use an installed advertised-offline voice. Local embedded TTS is required for future private spoken dialogue.
 - All CI APKs remain debug builds; no claim of production confidentiality until stable signing, release build, threat modeling and target-device testing. See [private conversation security](docs/private-conversation-security.md).
 
+## v0.9.0 — actual offline speech recognition
+- Pin Apache-2.0 Vosk Android 0.3.75 as an independently licensed, on-device ASR runtime. Explicitly install an official public small model for English (India/US) or Hindi via a key-authorized unmetered HTTPS download. The archive is size-capped, extracted within app-private no-backup storage with path validation, checked for expected model files and activated only after complete extraction. Store a download SHA-256 for inspection; independent upstream hash/signature verification remains a production requirement.
+- After a fresh Android verification, choose an installed model in **Offline speech test**, grant microphone access and deliberately record a short test phrase. Native ASR processes 16 kHz PCM on-device and shows the resulting text in a secure dialog. No speech upload, WiSpr/Google recognizer, transcript logs, voice-command execution or model retraining. Cancel/leave app discards capture or late results; models can be removed. Recognition works with FELRIA's Network Lockdown enabled once the model is installed.
+- No Bengali ASR in this Vosk starter catalog, no speaker matching or always-on wake word; those remain separate next steps. Use only harmless test phrases in debug builds. Device accuracy, latency, battery and memory are unmeasured.
+- See [offline speech implementation and acceptance tests](docs/offline-speech.md).
+
 ## Next milestones
 1. Test the starter and authentication gate on the target phone before enabling further voice features.
-2. Implement optional local command routing and wake-word detection in a user-selected Android assistant service.
+2. Test the actual offline ASR on the target phone, then implement and validate separate local speaker verification and wake-word detection in a user-selected Android assistant service.
 3. Keep private speech independent and local. A Wispr Flow cloud bridge is disabled/not configured under the owner's privacy requirement; any future separate, nonprivate demo would require new explicit authorization and a time-limited backend lease.
 4. Add user-approved notification/media integration and a reliable hands-free call-control system through Android Telecom.
 5. Train and evaluate our own small language model separately using the existing Colab notebook.

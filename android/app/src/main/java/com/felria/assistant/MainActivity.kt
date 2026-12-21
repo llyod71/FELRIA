@@ -73,6 +73,8 @@ class MainActivity : Activity() {
     private val voicePrefs by lazy { getSharedPreferences("voice_style_v1", MODE_PRIVATE) }
     private val voicePractice by lazy { VoicePracticeStore(this) }
     private var voiceCapture: VoicePracticeCapture? = null
+    private var speechWorker: Thread? = null
+    private var speechSerial = 0L
     private var captureSerial = 0L
     private var pendingVoiceSample: ByteArray? = null
     private var replyLanguage = TalkLanguage.EN
@@ -148,6 +150,7 @@ class MainActivity : Activity() {
         pendingSuccessAt = null
         pendingAfterAuth = null
         cancelVoicePractice()
+        cancelOfflineSpeech()
         cancelResearch()
         stopWatchingConnectivity()
         staleConfirmation = null
@@ -265,6 +268,7 @@ class MainActivity : Activity() {
         root.addView(actionButton("Upgrade key & features") { showUpgradeKey() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(actionButton("Choose voice") { showVoiceOptions() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(actionButton("Owner voice practice") { openVoicePractice() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
+        root.addView(actionButton("Offline speech test") { openOfflineSpeechLab() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(actionButton("Online research") { showResearchTools() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         cancelWaitingButton = actionButton("Cancel waiting internet request") { cancelWaitingResearch(true) }
         cancelWaitingButton.visibility = if (PendingResearchQueue.peek() != null) View.VISIBLE else View.GONE
@@ -495,6 +499,7 @@ class MainActivity : Activity() {
                         PrivacyPolicy.setNetworkLocked(this, true)
                         cancelWaitingResearch(false)
                         cancelResearch()
+                        cancelOfflineSpeech()
                         KnowledgeJournal.configure(this, false)
                         tts?.stop()
                         reply("Network lockdown enabled. Public research and automatic collection are paused. Private data stays local.")
@@ -985,6 +990,178 @@ class MainActivity : Activity() {
             }.setNegativeButton("Cancel", null).create())
     }
 
+    private fun openOfflineSpeechLab() {
+        if (!unlocked || !resumed || !versionApproved) return
+        present(AlertDialog.Builder(this)
+            .setTitle("FELRIA offline speech test")
+            .setMessage("Install a small licensed public speech model once, then recognize short microphone recordings entirely on your phone. No Google or Wispr transcription, no transcript history, no uploads, no commands. Owner-speaker matching is not yet validated. Use harmless test phrases only in this development build.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Verify identity") { _, _ -> reauthenticate { showOfflineSpeechLab() } }
+            .create())
+    }
+
+    private fun showOfflineSpeechLab() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val models = SpeechModelSpec.values()
+        present(AlertDialog.Builder(this)
+            .setTitle("Offline recognition models")
+            .setItems(models.map {
+                it.label + " • " + if (OfflineSpeechEngine.installed(this, it)) "Installed" else "Download ~${it.approxMb} MB"
+            }.toTypedArray()) { _, index ->
+                if (unlocked && resumed && versionApproved) showSpeechModel(models[index])
+            }
+            .setNegativeButton("Close", null).create())
+    }
+
+    private fun showSpeechModel(model: SpeechModelSpec) {
+        if (!unlocked || !resumed || !versionApproved) return
+        val installed = OfflineSpeechEngine.installed(this, model)
+        if (installed) {
+            present(AlertDialog.Builder(this)
+                .setTitle(model.label + " • Offline")
+                .setMessage("The public Vosk model is installed. You can turn off internet or enable Network Lockdown before testing. Record only your own six-second test phrase. The transcript will be displayed privately, never saved or executed as a command.")
+                .setNegativeButton("Back") { _, _ -> showOfflineSpeechLab() }
+                .setNeutralButton("Remove model") { _, _ -> confirmRemoveSpeechModel(model) }
+                .setPositiveButton("Record test") { _, _ -> requestSpeechTest(model) }
+                .create())
+        } else {
+            present(AlertDialog.Builder(this)
+                .setTitle("Install " + model.label)
+                .setMessage("Download the official Apache-2.0 Vosk model (approximately ${model.approxMb} MB compressed) from alphacephei.com over unmetered internet. No personal data or audio will be sent. Keep FELRIA open while installing; available storage is required. The archive is bounded and checked for structure. Upstream archive digest verification and device testing remain pending.")
+                .setNegativeButton("Back") { _, _ -> showOfflineSpeechLab() }
+                .setPositiveButton("Authorize download") { _, _ ->
+                    if (unlocked && resumed && versionApproved) showUpgradeKey { beginSpeechModelInstall(model) }
+                }.create())
+        }
+    }
+
+    private fun beginSpeechModelInstall(model: SpeechModelSpec) {
+        if (!unlocked || !resumed || !versionApproved) return
+        if (PrivacyPolicy.networkLocked(this)) { reply("Network Lockdown is on. Allow public model downloads in Privacy Shield first."); return }
+        val network = LiveResearch.network(this)
+        val caps = network?.let { connectivityManager.getNetworkCapabilities(it) }
+        if (network == null || caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true) {
+            reply("Connect to unmetered Wi-Fi first. No model or personal information was sent.")
+            return
+        }
+        cancelOfflineSpeech()
+        val serial = ++speechSerial
+        present(AlertDialog.Builder(this)
+            .setTitle("Installing " + model.label)
+            .setMessage("Downloading a public speech model over Wi-Fi. Keep this screen open. Leaving the app or canceling stops installation.")
+            .setCancelable(false)
+            .setNegativeButton("Cancel") { _, _ -> cancelOfflineSpeech(); reply("Model installation canceled.") }
+            .create())
+        val worker = Thread {
+            val success = try { OfflineSpeechEngine.install(applicationContext, model, network); true }
+                catch (_: Exception) { false }
+            runOnUiThread {
+                if (serial != speechSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) return@runOnUiThread
+                speechWorker = null
+                activeDialog?.dismiss()
+                if (success) showSpeechModel(model)
+                else reply("Unable to install the model. Check Wi-Fi and available storage, then try again.")
+            }
+        }
+        speechWorker = worker
+        worker.start()
+    }
+
+    private fun requestSpeechTest(model: SpeechModelSpec) {
+        if (!unlocked || !resumed || !versionApproved || !OfflineSpeechEngine.installed(this, model)) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            present(AlertDialog.Builder(this)
+                .setTitle("Microphone access")
+                .setMessage("Microphone permission is needed for deliberate offline speech testing. After granting it, reopen Offline speech test. It never starts automatically.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Request permission") { _, _ ->
+                    if (unlocked && resumed && versionApproved) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 703)
+                }.create())
+            return
+        }
+        recordOfflineTest(model)
+    }
+
+    private fun recordOfflineTest(model: SpeechModelSpec) {
+        if (!unlocked || !resumed || !versionApproved || !OfflineSpeechEngine.installed(this, model) ||
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        cancelOfflineSpeech()
+        cancelVoicePractice()
+        tts?.stop()
+        val serial = ++speechSerial
+        present(AlertDialog.Builder(this)
+            .setTitle("Listening offline • " + model.label)
+            .setMessage("Say a short, harmless phrase now. Microphone stops after six seconds. No recording or result is saved.")
+            .setCancelable(false)
+            .setNegativeButton("Cancel") { _, _ -> cancelOfflineSpeech(); cancelVoicePractice(); reply("Speech test canceled.") }
+            .create())
+        val capture = VoicePracticeCapture { data ->
+            runOnUiThread {
+                if (serial != speechSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) {
+                    data?.fill(0)
+                    return@runOnUiThread
+                }
+                voiceCapture = null
+                if (data == null) {
+                    activeDialog?.dismiss()
+                    reply("No usable speech was detected. Try again in a quieter room.")
+                    return@runOnUiThread
+                }
+                present(AlertDialog.Builder(this)
+                    .setTitle("Recognizing locally")
+                    .setMessage("FELRIA is processing this recording on your device. The microphone is off.")
+                    .setCancelable(false)
+                    .setNegativeButton("Cancel") { _, _ -> cancelOfflineSpeech(); reply("Speech test canceled.") }
+                    .create())
+                val worker = Thread {
+                    val text = try { OfflineSpeechEngine.transcribe(applicationContext, model, data) }
+                        catch (_: Exception) { null }
+                        catch (_: LinkageError) { null }
+                        finally { data.fill(0) }
+                    runOnUiThread {
+                        if (serial != speechSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) return@runOnUiThread
+                        speechWorker = null
+                        activeDialog?.dismiss()
+                        if (text == null) {
+                            reply("Offline recognition could not run. This model or device may be incompatible.")
+                        } else {
+                            present(AlertDialog.Builder(this)
+                                .setTitle("Recognized locally • " + model.label)
+                                .setMessage((text.ifBlank { "No words recognized. Try speaking clearly and slowly." }) +
+                                    "\n\nTest transcription only. No saved history, cloud service, speaker identity claim or command execution.")
+                                .setNegativeButton("Close", null)
+                                .setPositiveButton("Test again") { _, _ -> requestSpeechTest(model) }
+                                .create())
+                        }
+                    }
+                }
+                speechWorker = worker
+                worker.start()
+            }
+        }
+        voiceCapture = capture
+        capture.start()
+    }
+
+    private fun confirmRemoveSpeechModel(model: SpeechModelSpec) {
+        present(AlertDialog.Builder(this)
+            .setTitle("Remove " + model.label + " model?")
+            .setMessage("This removes public model files only, not private notes or practice recordings.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove") { _, _ ->
+                if (unlocked && resumed && versionApproved) {
+                    try { OfflineSpeechEngine.delete(this, model); reply("Offline model removed.") }
+                    catch (_: Exception) { reply("Could not remove the model; it may still be in use.") }
+                }
+            }.create())
+    }
+
+    private fun cancelOfflineSpeech() {
+        speechSerial++
+        speechWorker?.interrupt()
+        speechWorker = null
+    }
+
     private fun openVoicePractice() {
         if (!unlocked || !resumed || !versionApproved) return
         present(AlertDialog.Builder(this)
@@ -1204,6 +1381,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         cancelVoicePractice()
+        cancelOfflineSpeech()
         cancelResearch()
         stopWatchingConnectivity()
         waitingDialog = null
