@@ -51,10 +51,18 @@ After Android authentication and version activation, Owner voice practice requir
 - Optional background knowledge jobs are now limited to charging, unmetered internet and sufficient battery. Existing opted-in schedules are migrated after approval of this version; collection may be deferred. No new wake lock, continuous microphone or polling loop.
 - A battery and hands-free readiness screen shows Android Battery Saver and assistant-role availability; role availability does not prove custom hotword hardware support. [Low-power wake-word implementation plan](docs/low-power-wake-word.md) describes the separate system-assistant integration and security requirements. The actual Hey FELRIA background listener is not implemented yet.
 
+## v0.8.0 — stricter private conversation boundary
+- Private messages stay in session memory, not an automatic transcript log. Personal notes and deliberately saved owner practice audio retain their separate local encrypted vaults. Never send private conversation history, memories, owner audio or upgrade keys to any provider. Wispr Flow/private cloud ASR remains disconnected.
+- Each public lookup goes through a separate editable, exact-query review. Obvious secret and personal identifier patterns are blocked before the direct request or browser launch. This is a limited accident-prevention guard, not a guarantee that arbitrary sensitive text can be detected.
+- Optional Network Lockdown cancels pending direct searches, disables background learning and blocks FELRIA's public network requests and HTTP(S) link launches; it does not disable the phone's internet, control other apps, or recall data already transmitted. Re-enabling public research requires fresh Android authentication and the upgrade key. Background collection requires separate re-enrollment.
+- Suppress standard screenshot/recents capture, application overlays, app-provided copy/cut/share on private text input, autofill/content-capture hints and IME personalized-learning requests. These measures cannot control a compromised OS, malicious keyboard/accessibility service, external camera or intentional manual retyping.
+- Private reply content is displayed only in the prototype, not submitted to any external system TTS engine. Explicitly approved public reference/weather results and fixed nonprivate notices may still use an installed advertised-offline voice. Local embedded TTS is required for future private spoken dialogue.
+- All CI APKs remain debug builds; no claim of production confidentiality until stable signing, release build, threat modeling and target-device testing. See [private conversation security](docs/private-conversation-security.md).
+
 ## Next milestones
 1. Test the starter and authentication gate on the target phone before enabling further voice features.
 2. Implement optional local command routing and wake-word detection in a user-selected Android assistant service.
-3. Optionally integrate Wispr Flow for temporary transcription only, with a server-enforced 30-day lease and short-lived access tokens. See speech transition plan; never embed private API keys.
+3. Keep private speech independent and local. A Wispr Flow cloud bridge is disabled/not configured under the owner's privacy requirement; any future separate, nonprivate demo would require new explicit authorization and a time-limited backend lease.
 4. Add user-approved notification/media integration and a reliable hands-free call-control system through Android Telecom.
 5. Train and evaluate our own small language model separately using the existing Colab notebook.
 

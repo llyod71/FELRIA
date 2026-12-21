@@ -3,6 +3,10 @@ package com.felria.assistant
 import android.app.Activity
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.pm.ApplicationInfo
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
 import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
@@ -96,6 +100,9 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         ownerAccess = OwnerAccessGate(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        window.setHideOverlayWindows(true)
+        window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        window.decorView.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
         window.statusBarColor = background
         window.navigationBarColor = background
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -236,12 +243,14 @@ class MainActivity : Activity() {
         transcript = label("Ready for a command", 15f, muted)
         root.addView(transcript, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(22) })
         root.addView(label("Voice commands locked until owner voice verification is available.", 14f, muted))
-        field = EditText(this).apply {
+        field = ProtectedEditText(this).apply {
             hint = "Type a command"
             setHintTextColor(muted)
             setTextColor(Color.WHITE)
             setSingleLine(true)
-            imeOptions = EditorInfo.IME_ACTION_SEND
+            imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            protectPrivateInput(this)
             setPadding(dp(16), dp(8), dp(16), dp(8))
             background = rounded(Color.rgb(18, 34, 47), dp(14), cyan)
             setOnEditorActionListener { _, actionId, _ ->
@@ -261,6 +270,7 @@ class MainActivity : Activity() {
         cancelWaitingButton.visibility = if (PendingResearchQueue.peek() != null) View.VISIBLE else View.GONE
         root.addView(cancelWaitingButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(actionButton("Battery & hands-free") { showPowerStatus() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
+        root.addView(actionButton("Privacy shield") { showPrivacyShield() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(label("Try: Open YouTube · Volume down · Remember that …", 14f, muted),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
         setContentView(scroll)
@@ -366,6 +376,7 @@ class MainActivity : Activity() {
 
     private fun showResearchTools() {
         if (!unlocked || !resumed || !versionApproved) return
+        if (PrivacyPolicy.networkLocked(this)) { reply("Network lockdown is active. Public research is disabled."); return }
         val l = replyLanguage
         present(AlertDialog.Builder(this)
             .setTitle("Online research")
@@ -377,12 +388,13 @@ class MainActivity : Activity() {
 
     private fun researchInput(kind: ResearchKind, lang: TalkLanguage) {
         if (!unlocked || !resumed || !versionApproved) return
-        val input = EditText(this).apply {
+        val input = ProtectedEditText(this).apply {
             hint = if (kind == ResearchKind.CITY) lang.text("City name", "शहर का नाम", "শহরের নাম") else lang.text("Your question", "तुम्हारा सवाल", "তোমার প্রশ্ন")
             setSingleLine(true)
             filters = arrayOf(InputFilter.LengthFilter(180))
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            protectPrivateInput(this)
         }
         val container = LinearLayout(this).apply {
             setPadding(dp(18), dp(8), dp(18), dp(4))
@@ -405,26 +417,98 @@ class MainActivity : Activity() {
 
     private fun askResearch(request: ResearchRequest) {
         if (!unlocked || !resumed || !versionApproved || request.query.isBlank() || request.query.length > 180) return
+        if (PrivacyPolicy.networkLocked(this)) { reply("Network lockdown is active. This request remains on your device."); return }
         val provider = when (request.kind) {
             ResearchKind.CITY, ResearchKind.WEATHER -> "Open-Meteo"
             ResearchKind.WIKIPEDIA -> "Wikipedia"
             ResearchKind.WEB -> "Google Search in your browser"
         }
         val l = request.language
+        // A separately reviewed public query, never a private transcript or conversation history.
+        val input = ProtectedEditText(this).apply {
+            setText(if (PublicQueryGuard.allowed(request.query)) request.query else "")
+            hint = l.text("Public search topic only", "सिर्फ़ सार्वजनिक खोज विषय", "শুধু প্রকাশ্য অনুসন্ধানের বিষয়")
+            setSingleLine(true)
+            filters = arrayOf(InputFilter.LengthFilter(180))
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            protectPrivateInput(this)
+        }
+        val box = LinearLayout(this).apply {
+            setPadding(dp(18), dp(8), dp(18), dp(4))
+            addView(input, LinearLayout.LayoutParams(-1, -2))
+        }
         present(AlertDialog.Builder(this)
-            .setTitle(l.text("Internet lookup", "इंटरनेट पर खोज", "ইন্টারনেটে অনুসন্ধান"))
-            .setMessage(l.text("Send this query to ", "यह सवाल भेजें: ", "এই প্রশ্নটি পাঠানো হবে: ") +
-                provider + "?\n\n" + request.query + "\n\n" +
-                l.text("Only this query will be sent. Don't include private information.",
-                    "सिर्फ़ यह सवाल भेजा जाएगा। निजी जानकारी साझा न करें।",
-                    "শুধু এই প্রশ্নটি পাঠানো হবে। ব্যক্তিগত তথ্য দেবেন না।"))
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton(l.text("Search", "खोजो", "খুঁজে দেখো")) { _, _ ->
-                // An explicitly approved new question replaces any older unfinished lookup.
+            .setTitle(l.text("Approve public search", "सार्वजनिक खोज की अनुमति", "প্রকাশ্য অনুসন্ধানের অনুমতি"))
+            .setMessage(l.text("Only the reviewed public query below will be sent to ", "सिर्फ़ नीचे वाला सार्वजनिक सवाल भेजा जाएगा: ", "শুধু নিচের পর্যালোচিত প্রকাশ্য প্রশ্নটি পাঠানো হবে: ") +
+                provider + ".\n\n" + l.text("Remove private details, messages, passwords and personal identifiers. FELRIA will never send conversation history.",
+                    "निजी विवरण, संदेश, पासवर्ड और पहचान की जानकारी हटा दो। FELRIA बातचीत का इतिहास नहीं भेजेगी।",
+                    "ব্যক্তিগত তথ্য, বার্তা, পাসওয়ার্ড ও পরিচয়সংক্রান্ত তথ্য বাদ দাও। FELRIA কথোপকথনের ইতিহাস পাঠাবে না।"))
+            .setView(box)
+            .setNegativeButton("Cancel") { _, _ -> input.text.clear() }
+            .setPositiveButton(l.text("Search public information", "सार्वजनिक जानकारी खोजो", "প্রকাশ্য তথ্য খুঁজো")) { _, _ ->
+                val approvedQuery = input.text.toString().trim()
+                input.text.clear()
+                if (!unlocked || !resumed || !versionApproved || PrivacyPolicy.networkLocked(this)) return@setPositiveButton
+                if (!PublicQueryGuard.allowed(approvedQuery)) {
+                    reply(l.text("I blocked that search to protect private information. Try a public topic without personal details.",
+                        "निजी जानकारी की सुरक्षा के लिए मैंने यह खोज रोक दी। बिना निजी विवरण का विषय आज़माओ।",
+                        "ব্যক্তিগত তথ্য সুরক্ষার জন্য এই অনুসন্ধান আটকেছি। ব্যক্তিগত বিবরণ ছাড়া প্রকাশ্য বিষয় লিখে চেষ্টা করো।"))
+                    return@setPositiveButton
+                }
                 cancelWaitingResearch(false)
-                performResearch(request)
-            }
-            .create())
+                performResearch(request.copy(query = approvedQuery))
+            }.create())
+    }
+
+    private fun protectPrivateInput(input: EditText) {
+        input.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        input.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
+        input.imeOptions = input.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        input.filterTouchesWhenObscured = true
+        input.isLongClickable = false
+        val callback = object : ActionMode.Callback {
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu) = false
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem) = false
+            override fun onDestroyActionMode(mode: ActionMode) {}
+        }
+        input.customSelectionActionModeCallback = callback
+        input.customInsertionActionModeCallback = callback
+    }
+
+    private fun showPrivacyShield() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val locked = PrivacyPolicy.networkLocked(this)
+        val debug = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        present(AlertDialog.Builder(this)
+            .setTitle("Privacy shield")
+            .setMessage("Private conversations: no cloud provider, no automatic history upload. Personal notes and approved practice audio use encrypted local storage. Screen capture and app overlays are restricted.\n\nPublic research: " +
+                (if (locked) "Blocked by network lockdown." else "Allowed only after reviewing a standalone public query; obvious secret/identifier patterns are blocked.") +
+                "\n\nPrivate speech: no cloud speech recognition. Private reply text is not sent to a system speech engine; only selected nonprivate alerts or public results may use an advertised offline voice." +
+                "\n\n" + (if (debug) "Development APK: do not trust it with sensitive personal data until production signing and security testing are complete." else "No security system is infallible. Use a trusted keyboard, maintained Android OS and secure screen lock."))
+            .setNegativeButton("Close", null)
+            .setPositiveButton(if (locked) "Allow public research" else "Enable network lockdown") { _, _ ->
+                if (!unlocked || !resumed || !versionApproved) return@setPositiveButton
+                if (locked) reauthenticate { showUpgradeKey { unlockPublicResearch() } }
+                else {
+                    try {
+                        PrivacyPolicy.setNetworkLocked(this, true)
+                        cancelWaitingResearch(false)
+                        cancelResearch()
+                        KnowledgeJournal.configure(this, false)
+                        tts?.stop()
+                        reply("Network lockdown enabled. Public research and automatic collection are paused. Private data stays local.")
+                    } catch (_: Exception) { reply("Privacy setting could not be fully applied. Check the Privacy shield.") }
+                }
+            }.create())
+    }
+
+    private fun unlockPublicResearch() {
+        if (!unlocked || !resumed || !versionApproved) return
+        try {
+            PrivacyPolicy.setNetworkLocked(this, false)
+            reply("Public research allowed after review. Automatic learning remains off unless you enable it separately.")
+        } catch (_: Exception) { reply("Could not unlock public research.") }
     }
 
     private fun updateWaitingButton() {
@@ -452,7 +536,7 @@ class MainActivity : Activity() {
         val l = request.language
         reply(l.text("Master, the internet is off. Please turn it on. I'll wait for you, and you won't need to repeat your question.",
             "मास्टर, इंटरनेट बंद है। कृपया चालू कर दो। मैं इंतज़ार करूँगी, तुम्हें सवाल दोहराना नहीं पड़ेगा।",
-            "মাস্টার, ইন্টারনেট বন্ধ আছে। চালু করে দাও। আমি অপেক্ষা করব, প্রশ্নটি আবার বলতে হবে না।"))
+            "মাস্টার, ইন্টারনেট বন্ধ আছে। চালু করে দাও। আমি অপেক্ষা করব, প্রশ্নটি আবার বলতে হবে না।"), publicSpeech = true)
         val dialog = AlertDialog.Builder(this)
             .setTitle(l.text("Waiting for internet", "इंटरनेट का इंतज़ार", "ইন্টারনেটের অপেক্ষায়"))
             .setMessage(l.text("Turn on Wi-Fi or mobile data. I'll automatically retry your approved question when connected and authenticated. You can close this message without canceling the request.",
@@ -505,6 +589,7 @@ class MainActivity : Activity() {
 
     private fun resumePendingResearch() {
         if (!unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) return
+        if (PrivacyPolicy.networkLocked(this)) { cancelWaitingResearch(false); return }
         val entry = PendingResearchQueue.peek() ?: run { stopWatchingConnectivity(); updateWaitingButton(); return }
         updateWaitingButton()
         if (LiveResearch.network(this) == null) {
@@ -543,7 +628,7 @@ class MainActivity : Activity() {
         stopWatchingConnectivity()
         updateWaitingButton()
         val l = request.language
-        reply(l.text("Master, you're connected. I'll continue your question now.", "मास्टर, इंटरनेट आ गया। अब तुम्हारा सवाल खोजती हूँ।", "মাস্টার, ইন্টারনেট এসেছে। এখন তোমার প্রশ্নটি খুঁজছি।"))
+        reply(l.text("Master, you're connected. I'll continue your question now.", "मास्टर, इंटरनेट आ गया। अब तुम्हारा सवाल खोजती हूँ।", "মাস্টার, ইন্টারনেট এসেছে। এখন তোমার প্রশ্নটি খুঁজছি।"), publicSpeech = true)
         performResearch(request)
     }
 
@@ -568,6 +653,11 @@ class MainActivity : Activity() {
 
     private fun performResearch(request: ResearchRequest) {
         if (!unlocked || !resumed || !versionApproved) return
+        if (PrivacyPolicy.networkLocked(this) || !PublicQueryGuard.allowed(request.query)) {
+            cancelWaitingResearch(false)
+            reply("Privacy shield blocked this request. No query was sent.")
+            return
+        }
         val network = LiveResearch.network(this)
         if (network == null) { showInternetNeeded(request); return }
         val l = request.language
@@ -582,9 +672,9 @@ class MainActivity : Activity() {
         val worker = Thread {
             try {
                 val result: Any? = when (request.kind) {
-                    ResearchKind.CITY -> LiveResearch.places(network, request)
-                    ResearchKind.WEATHER -> LiveResearch.weather(network, requireNotNull(request.place))
-                    ResearchKind.WIKIPEDIA -> LiveResearch.wiki(network, request)
+                    ResearchKind.CITY -> LiveResearch.places(applicationContext, network, request)
+                    ResearchKind.WEATHER -> LiveResearch.weather(applicationContext, network, requireNotNull(request.place))
+                    ResearchKind.WIKIPEDIA -> LiveResearch.wiki(applicationContext, network, request)
                     ResearchKind.WEB -> null
                 }
                 runOnUiThread {
@@ -634,7 +724,7 @@ class MainActivity : Activity() {
             "In ${result.place.display}, it's currently $now°C. Today's forecast is between $low°C and $high°C.",
             "${result.place.display} में अभी तापमान $now°C है। आज का अनुमान $low°C से $high°C तक है।",
             "${result.place.display}-এ এখন তাপমাত্রা $now°C। আজ $low°C থেকে $high°C থাকার পূর্বাভাস।")
-        reply(message)
+        reply(message, publicSpeech = true)
         present(AlertDialog.Builder(this)
             .setTitle(l.text("Today's temperature", "आज का तापमान", "আজকের তাপমাত্রা"))
             .setMessage(message + "\n\nLocal time: " + result.time + "\nForecast date: " + result.day +
@@ -644,7 +734,7 @@ class MainActivity : Activity() {
 
     private fun showWikiResult(result: ReferenceResult?, l: TalkLanguage) {
         if (result == null) { reply(l.text("I couldn't find a reference. Try a different topic.", "जानकारी नहीं मिली। दूसरा विषय आज़माओ।", "তথ্য খুঁজে পাইনি। অন্য বিষয় চেষ্টা করো।")); return }
-        reply(result.title + ". " + result.extract)
+        reply(result.title + ". " + result.extract, publicSpeech = true)
         present(AlertDialog.Builder(this)
             .setTitle(result.title)
             .setMessage(result.extract + "\n\nWikipedia reference (not independently verified):\n" + result.source +
@@ -714,7 +804,7 @@ class MainActivity : Activity() {
         requestOwnerAccess(action)
     }
 
-    private fun showUpgradeKey() {
+    private fun showUpgradeKey(afterVerified: (() -> Unit)? = null) {
         if (!unlocked || !resumed) return
         try {
             if (!upgradeKey.hasKey()) {
@@ -730,7 +820,7 @@ class MainActivity : Activity() {
                 offerKeyRecovery("Five failed attempts. Feature authorization is locked.")
                 return
             }
-            val input = EditText(this).apply {
+            val input = ProtectedEditText(this).apply {
                 hint = "10 letters"
                 setSingleLine(true)
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -739,6 +829,7 @@ class MainActivity : Activity() {
                 importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
                 imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_DONE
                 contextMenuDisabled(this)
+                protectPrivateInput(this)
             }
             val box = LinearLayout(this).apply {
                 setPadding(dp(20), dp(8), dp(20), dp(4))
@@ -756,7 +847,9 @@ class MainActivity : Activity() {
                         val ok = upgradeKey.verify(input.text.toString())
                         input.text.clear()
                         if (ok && upgradeKey.requiresActivation(appVersion)) confirmVersionActivation()
-                        else if (ok) showFeatureAuthorization()
+                        else if (ok) {
+                            if (afterVerified != null) afterVerified() else showFeatureAuthorization()
+                        }
                         else reply("Upgrade key not accepted. Try again or recover your key.")
                     } catch (_: Exception) {
                         input.text.clear()
@@ -809,6 +902,10 @@ class MainActivity : Activity() {
     private fun showFeatureAuthorization() {
         if (!unlocked || !resumed || !versionApproved) return
         val enable = !KnowledgeJournal.enabled(this)
+        if (enable && PrivacyPolicy.networkLocked(this)) {
+            reply("Network lockdown is active. Unlock public research in the Privacy shield before enabling learning.")
+            return
+        }
         present(AlertDialog.Builder(this)
             .setTitle("Upgrade authorization granted")
             .setMessage(if (enable) "Enable automatic knowledge collection? FELRIA will request one random Wikipedia article extract roughly twice daily when charging, unmetered internet and sufficient battery are available. Only public content, source and date are saved locally. No personal data is included, no cloud backup, and no model retraining. Android may delay scheduled work."
@@ -882,7 +979,7 @@ class MainActivity : Activity() {
                             "en" -> "Hello! I'm FELRIA. It's lovely to hear from you."
                             else -> null
                         }
-                        if (sample != null) reply(sample) else response.text = "Voice selected. This voice will be used when matching-language replies are supported."
+                        if (sample != null) reply(sample, publicSpeech = true) else response.text = "Voice selected. This voice will be used when matching-language replies are supported."
                     } else reply("This voice could not be selected.")
                 }
             }.setNegativeButton("Cancel", null).create())
@@ -902,12 +999,13 @@ class MainActivity : Activity() {
         if (!unlocked || !resumed || !versionApproved) return
         try {
             val count = voicePractice.count()
-            val prompt = EditText(this).apply {
+            val prompt = ProtectedEditText(this).apply {
                 setText(practicePrompts[count % practicePrompts.size])
                 setSingleLine(false)
                 filters = arrayOf(InputFilter.LengthFilter(160))
                 importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
                 imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                protectPrivateInput(this)
             }
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1025,6 +1123,9 @@ class MainActivity : Activity() {
         activeDialog?.dismiss()
         activeDialog = dialog
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.window?.setHideOverlayWindows(true)
+        dialog.window?.decorView?.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        dialog.window?.decorView?.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
         dialog.setOnDismissListener {
             if (activeDialog === dialog) {
                 activeDialog = null
@@ -1041,22 +1142,27 @@ class MainActivity : Activity() {
         val audio = getSystemService(AudioManager::class.java)
         try {
             audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
-            reply(message)
+            reply(message, publicSpeech = true)
         } catch (_: RuntimeException) { reply("Media volume couldn't be changed.") }
     }
 
     private fun open(intent: Intent, message: String) {
         if (!unlocked || !resumed || !versionApproved) return
+        if (PrivacyPolicy.networkLocked(this) && intent.data?.scheme in listOf("http", "https")) {
+            reply("Network lockdown blocked this web link.")
+            return
+        }
         try {
             startActivity(intent)
-            reply(message)
+            reply(message, publicSpeech = true)
         } catch (_: ActivityNotFoundException) { reply("That application isn't available.") }
         catch (_: SecurityException) { reply("Android blocked this action.") }
     }
 
-    private fun reply(message: String) {
+    private fun reply(message: String, publicSpeech: Boolean = false) {
         if (!unlocked || !resumed) return
         response.text = message
+        if (!publicSpeech) { tts?.stop(); return }
         val engine = tts ?: return
         try {
             val language = TalkLanguage.detect(message)
@@ -1076,6 +1182,7 @@ class MainActivity : Activity() {
         setTextColor(Color.rgb(5, 22, 34))
         textSize = 16f
         background = rounded(cyan, dp(14))
+        filterTouchesWhenObscured = true
         setOnClickListener { action() }
     }
 

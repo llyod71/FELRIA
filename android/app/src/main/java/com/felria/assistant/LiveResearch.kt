@@ -34,7 +34,8 @@ internal object LiveResearch {
 
     private fun encode(s: String) = URLEncoder.encode(s, "UTF-8")
 
-    private fun get(network: Network, url: String): JSONObject {
+    private fun get(context: Context, network: Network, url: String): JSONObject {
+        check(!PrivacyPolicy.networkLocked(context) && !Thread.currentThread().isInterrupted)
         val connection = network.openConnection(URL(url)) as HttpsURLConnection
         connection.connectTimeout = 10000
         connection.readTimeout = 12000
@@ -43,6 +44,7 @@ internal object LiveResearch {
         connection.setRequestProperty("Accept", "application/json")
         connection.setRequestProperty("User-Agent", "FELRIA/0.6.0 (https://github.com/llyod71/FELRIA)")
         try {
+            check(!PrivacyPolicy.networkLocked(context) && !Thread.currentThread().isInterrupted)
             check(connection.responseCode == 200)
             val bytes = ByteArrayOutputStream()
             connection.inputStream.use { input ->
@@ -59,8 +61,9 @@ internal object LiveResearch {
         } finally { connection.disconnect() }
     }
 
-    fun places(network: Network, req: ResearchRequest): List<ResearchPlace> {
-        val data = get(network, "https://geocoding-api.open-meteo.com/v1/search?name=" +
+    fun places(context: Context, network: Network, req: ResearchRequest): List<ResearchPlace> {
+        require(PublicQueryGuard.allowed(req.query))
+        val data = get(context, network, "https://geocoding-api.open-meteo.com/v1/search?name=" +
             encode(req.query) + "&count=5&language=" + req.language.code + "&format=json")
         val places = data.optJSONArray("results") ?: return emptyList()
         return (0 until places.length()).mapNotNull { i ->
@@ -73,8 +76,8 @@ internal object LiveResearch {
         }.take(5)
     }
 
-    fun weather(network: Network, place: ResearchPlace): WeatherResult {
-        val data = get(network, "https://api.open-meteo.com/v1/forecast?latitude=" + place.lat +
+    fun weather(context: Context, network: Network, place: ResearchPlace): WeatherResult {
+        val data = get(context, network, "https://api.open-meteo.com/v1/forecast?latitude=" + place.lat +
             "&longitude=" + place.lon + "&current=temperature_2m&daily=temperature_2m_max%2Ctemperature_2m_min" +
             "&timezone=auto&forecast_days=1")
         val now = data.getJSONObject("current")
@@ -86,9 +89,10 @@ internal object LiveResearch {
         return WeatherResult(place, now.getString("time"), day.getJSONArray("time").getString(0), current, low, high)
     }
 
-    fun wiki(network: Network, req: ResearchRequest): ReferenceResult? {
+    fun wiki(context: Context, network: Network, req: ResearchRequest): ReferenceResult? {
+        require(PublicQueryGuard.allowed(req.query))
         val host = req.language.code + ".wikipedia.org"
-        val data = get(network, "https://" + host + "/w/api.php?action=query&generator=search&gsrnamespace=0&gsrlimit=1&gsrsearch=" +
+        val data = get(context, network, "https://" + host + "/w/api.php?action=query&generator=search&gsrnamespace=0&gsrlimit=1&gsrsearch=" +
             encode(req.query) + "&prop=extracts%7Cinfo&exintro=1&explaintext=1&exchars=700&format=json&formatversion=2")
         val array = data.optJSONObject("query")?.optJSONArray("pages") ?: return null
         if (array.length() == 0) return null

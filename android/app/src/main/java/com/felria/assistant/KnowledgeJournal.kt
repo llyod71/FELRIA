@@ -30,6 +30,7 @@ internal object KnowledgeJournal {
     @Synchronized
     fun configure(ctx: Context, enable: Boolean): Boolean {
         val scheduler = ctx.getSystemService(JobScheduler::class.java)
+        if (enable && PrivacyPolicy.networkLocked(ctx)) return false
         if (!enable) {
             check(settings(ctx).edit().putBoolean("enabled", false).commit())
             scheduler.cancel(JOB)
@@ -53,7 +54,7 @@ internal object KnowledgeJournal {
     /** Upgrade existing opted-in schedules without touching their saved knowledge. */
     @Synchronized
     fun ensureLowPowerSchedule(ctx: Context) {
-        if (!enabled(ctx)) return
+        if (!enabled(ctx) || PrivacyPolicy.networkLocked(ctx)) return
         val scheduler = ctx.getSystemService(JobScheduler::class.java)
         if (scheduler.getPendingJob(JOB)?.isRequireCharging != true) configure(ctx, true)
     }
@@ -99,7 +100,8 @@ internal object KnowledgeJournal {
         settings(ctx).edit().remove("seenAt").apply()
     }
 
-    fun fetch(network: Network): JSONObject {
+    fun fetch(context: Context, network: Network): JSONObject {
+        check(!PrivacyPolicy.networkLocked(context) && !Thread.currentThread().isInterrupted)
         val connection = network.openConnection(URL(ENDPOINT)) as HttpsURLConnection
         connection.connectTimeout = 10000
         connection.readTimeout = 15000
@@ -108,6 +110,7 @@ internal object KnowledgeJournal {
         connection.setRequestProperty("User-Agent", "FELRIA/0.4.0 (https://github.com/llyod71/FELRIA)")
         connection.setRequestProperty("Accept", "application/json")
         try {
+            check(!PrivacyPolicy.networkLocked(context) && !Thread.currentThread().isInterrupted)
             check(connection.responseCode == 200) { "Source unavailable" }
             val bytes = ByteArrayOutputStream()
             connection.inputStream.use { stream ->
@@ -140,7 +143,7 @@ class KnowledgeLearningJob : JobService() {
     private var running: Thread? = null
     private val main = Handler(Looper.getMainLooper())
     override fun onStartJob(params: JobParameters): Boolean {
-        if (!KnowledgeJournal.enabled(this) || !getSystemService(BatteryManager::class.java).isCharging) return false
+        if (PrivacyPolicy.networkLocked(this) || !KnowledgeJournal.enabled(this) || !getSystemService(BatteryManager::class.java).isCharging) return false
         val approved = try {
             !UpgradeKeyStore(this).requiresActivation(packageManager.getPackageInfo(packageName, 0).longVersionCode)
         } catch (_: Exception) { false }
@@ -149,7 +152,7 @@ class KnowledgeLearningJob : JobService() {
         val thread = Thread {
             val self = Thread.currentThread()
             try {
-                val entry = KnowledgeJournal.fetch(network)
+                val entry = KnowledgeJournal.fetch(applicationContext, network)
                 if (!self.isInterrupted) KnowledgeJournal.save(this, entry)
             } catch (_: Exception) {
                 // Keep the previous journal intact on network or parsing failures.

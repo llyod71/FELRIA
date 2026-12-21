@@ -49,3 +49,5 @@ Large-scale general-purpose language and voice models need substantially more re
 For the initial bounded network collection and owner-controlled version activation, see [upgrade authorization and daily knowledge](upgrade-and-knowledge.md).
 
 Temporary speech-service transition and an independent local speech pipeline are specified in [speech transition plan](speech-transition.md).
+
+Privacy update v0.8.0: Private dialogue and owner recordings must remain local; do not connect a hosted transcription or conversational service to private sessions. A separately consented public research query may go to a documented provider, isolated from private context. No third-party speech output may become training labels. The prior Wispr bridge is suspended for private use.
