@@ -23,8 +23,8 @@ jobs:
           printf '%s  %s\n' '60703707bc05ccd48d60e1eb723f38b07d6e474795a0b6a588d7220400e0f7a4' "$work/model.tar.bz2" | sha256sum --check -
           tar -xjf "$work/model.tar.bz2" -C "$work"
           python tools/generate_emerald_voice.py "$work/kokoro-multi-lang-v1_0" emerald-voice
-          test "$(find emerald-voice -name '*.ogg' | wc -l)" -eq 11
+          test "$(find emerald-voice -name '*.wav' | wc -l)" -eq 11
       - uses: actions/upload-artifact@v4
         with:
           name: FELRIA-emerald-voice
-          path: emerald-voice/*.ogg
+          path: emerald-voice/*.wav

@@ -39,6 +39,4 @@ for name,text in phrases.items():
     wav=a.output/("felria_voice_"+name+".wav")
     with wave.open(str(wav),"wb") as f:
         f.setnchannels(1);f.setsampwidth(2);f.setframerate(audio.sample_rate);f.writeframes(pcm)
-    subprocess.run(["ffmpeg","-nostdin","-v","error","-y","-i",str(wav),"-c:a","libvorbis","-q:a","6",str(wav.with_suffix(".ogg"))],check=True)
-    wav.unlink()
     print("Rendered",name,flush=True)
