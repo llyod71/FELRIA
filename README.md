@@ -1,6 +1,6 @@
 # AEVIS — Adaptive Electronic Virtual Intelligence System
 
-Formerly LYNQORA AI. A personal native Android voice assistant, with an independently developed reasoning model as a future goal.
+A personal native Android voice assistant, with an independently developed reasoning model as a future goal.
 
 ## Target
 - Samsung Galaxy A23 5G, Android 14
