@@ -64,8 +64,8 @@ android {
         applicationId = "com.felria.assistant"
         minSdk = 31
         targetSdk = 34
-        versionCode = 18
-        versionName = "0.15.0"
+        versionCode = 19
+        versionName = "0.16.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -77,5 +77,5 @@ tasks.named("preBuild") { dependsOn(prepareSherpaRuntime) }
 dependencies {
     implementation("com.alphacephei:vosk-android:0.3.75")
     implementation("org.apache.commons:commons-compress:1.27.1")
-    implementation(files(sherpaAar).builtBy(prepareSherpaRuntime))
+    implementation(files("libs/sherpa-onnx-1.12.34.aar").builtBy(prepareSherpaRuntime))
 }

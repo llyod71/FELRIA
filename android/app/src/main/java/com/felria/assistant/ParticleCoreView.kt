@@ -26,6 +26,8 @@ internal class ParticleCoreView(context: Context) : View(context) {
     private var speaking = false
     private var startMs = 0L
     private var lastVolumeMs = 0L
+    internal var onEnergyChanged: ((Float) -> Unit)? = null
+    internal var onVolumeChanged: ((Int) -> Unit)? = null
     private var playbackVolume = 1f
     private var energy = 0f
     private var phase = 0f
@@ -90,6 +92,7 @@ internal class ParticleCoreView(context: Context) : View(context) {
         generatedLevels = null
         generatedPosition = null
         energy = 0f
+        onEnergyChanged?.invoke(0f)
         phase = 0f
         contentDescription = "FELRIA particle sphere, ready"
         invalidate()
@@ -128,11 +131,13 @@ internal class ParticleCoreView(context: Context) : View(context) {
                     else audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() /
                         max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
                 } catch (_: RuntimeException) { 1f }
+                try { onVolumeChanged?.invoke(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)) } catch (_: RuntimeException) {}
                 lastVolumeMs = now
             }
             val target = (amplitude(position) * playbackVolume).coerceIn(0f, 1f)
             if (playbackVolume == 0f) energy = 0f
             else energy += (target - energy) * if (target > energy) .56f else .24f
+            onEnergyChanged?.invoke(energy)
             phase = elapsed / 1000f
             invalidate()
             // 30fps only during audible playback; lower refresh rate at zero volume.

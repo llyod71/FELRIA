@@ -61,6 +61,28 @@ class MainActivity : Activity() {
     private var ttsSequence = 0L
     private lateinit var resultDetails: LinearLayout
     private lateinit var answerScroll: ScrollView
+    private lateinit var headerVoiceState: TextView
+    private lateinit var heroPanel: LinearLayout
+    private lateinit var heroGreeting: LinearLayout
+    private lateinit var homePanel: LinearLayout
+    private lateinit var conversationPanel: LinearLayout
+    private lateinit var conversationHeading: TextView
+    private lateinit var chatShortcuts: LinearLayout
+    private lateinit var searchShortcuts: LinearLayout
+    private lateinit var toolsPanel: LinearLayout
+    private lateinit var settingsPanel: LinearLayout
+    private lateinit var composerPanel: LinearLayout
+    private lateinit var volumeSlider: android.widget.SeekBar
+    private lateinit var neuralInfo: TextView
+    private lateinit var modeInfo: TextView
+    private lateinit var privateModeButton: Button
+    private lateinit var onlineModeButton: Button
+    private lateinit var homeVoiceToggle: Button
+    private lateinit var settingsVoiceToggle: Button
+    private lateinit var captureToggle: Button
+    private val navigationButtons = linkedMapOf<String, Button>()
+    private var currentPage = "home"
+    private val capturePrefs by lazy { getSharedPreferences("capture_policy_v1", MODE_PRIVATE) }
     private val cardSurface = Color.rgb(24, 34, 22)
     private val secondarySurface = Color.rgb(37, 49, 31)
     private val lilac = Color.rgb(191, 210, 153)
@@ -123,7 +145,8 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         volumeControlStream = AudioManager.STREAM_MUSIC
         ownerAccess = OwnerAccessGate(this)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        applyCapturePolicy()
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         window.setHideOverlayWindows(true)
         window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         window.decorView.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
@@ -236,6 +259,7 @@ class MainActivity : Activity() {
     }
 
     private fun showLocked() {
+        applyCapturePolicy()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -289,111 +313,426 @@ class MainActivity : Activity() {
     private fun showAssistant() {
         versionApproved = unlocked
         if (!versionApproved) return
+        applyCapturePolicy()
         try { KnowledgeJournal.ensureLowPowerSchedule(this) } catch (_: Exception) {}
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = screenBackground()
-            setPadding(dp(16), dp(10), dp(16), dp(12))
+            setPadding(dp(12), dp(8), dp(12), dp(6))
             isFocusableInTouchMode = true
         }
-        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        brand.addView(leftLabel("FELRIA", 26f, Color.WHITE, true))
-        onlineStatus = leftLabel("Private assistant", 12f, lilac)
-        brand.addView(onlineStatus)
-        header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(secondaryButton("Tools") { showAssistantTools() }, LinearLayout.LayoutParams(dp(88), dp(48)))
-        root.addView(header, LinearLayout.LayoutParams(-1, -2))
-        val modes = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        modes.addView(secondaryButton("Private assistant") { switchToPrivate() }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(4) })
-        modes.addView(actionButton("Online search") { enableOnlineMode() }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(4) })
-        root.addView(modes, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-        answerScroll = ScrollView(this).apply {
-            isFillViewport = true
-            clipToPadding = false
-            setPadding(0, dp(8), 0, dp(8))
+        val header = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(cardSurface, dp(19))
+            setPadding(dp(11), dp(9), dp(11), dp(9))
         }
-        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val mark = label("F", 23f, Color.rgb(26, 38, 15), true).apply {
+            background = rounded(cyan, dp(12))
+        }
+        header.addView(mark, LinearLayout.LayoutParams(dp(36), dp(36)))
+        val brand = vertical()
+        brand.addView(leftLabel("FELRIA", 19f, Color.WHITE, true))
+        onlineStatus = leftLabel("Private assistant", 11f, lilac).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        brand.addView(onlineStatus)
+        header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+        headerVoiceState = label("● Ready", 11f, cyan).apply {
+            background = rounded(secondarySurface, dp(30))
+            setPadding(dp(9), dp(6), dp(9), dp(6))
+        }
+        header.addView(headerVoiceState)
+        header.addView(secondaryButton("L") { navigateAssistant("settings") }.apply {
+            contentDescription = "Llyod, open settings"
+            background = rounded(secondarySurface, dp(22))
+        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(6) })
+        root.addView(header, LinearLayout.LayoutParams(-1, -2))
+
+        answerScroll = ScrollView(this).apply {
+            isFillViewport = false
+            clipToPadding = false
+            isVerticalScrollBarEnabled = false
+            setPadding(0, dp(10), 0, dp(8))
+        }
+        val content = vertical()
         answerScroll.addView(content)
         root.addView(answerScroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        val hero = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(14), dp(12), dp(16))
-            background = rounded(cardSurface, dp(26))
+        heroPanel = glassPanel(14, 24).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xff35432b.toInt(), 0xff142018.toInt(), 0xff101a12.toInt())).apply {
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), 0x5d91a66d)
+            }
         }
-        hologramStatus = label("READY", 11f, cyan, true)
-        hero.addView(hologramStatus, LinearLayout.LayoutParams(-1, -2))
+        hologramStatus = label("●  Ready", 11f, cyan, true).apply {
+            background = rounded(secondarySurface, dp(30))
+            setPadding(dp(13), dp(7), dp(13), dp(7))
+        }
+        heroPanel.addView(hologramStatus, LinearLayout.LayoutParams(-2, -2))
         voiceCore = ParticleCoreView(this)
-        hero.addView(voiceCore, LinearLayout.LayoutParams(-1, dp(216)))
-        hero.addView(label("I'm here, Master.", 24f, Color.WHITE, true))
-        hero.addView(label("What would you like to do today?", 13f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
-        content.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        heroPanel.addView(voiceCore, LinearLayout.LayoutParams(-1, dp(256)))
+        heroGreeting = vertical().apply { gravity = Gravity.CENTER_HORIZONTAL }
+        val greeting = label("I'm here, Master.", 26f, Color.WHITE, true).apply {
+            val styled = android.text.SpannableString(text)
+            styled.setSpan(android.text.style.ForegroundColorSpan(cyan), 10, styled.length, 0)
+            text = styled
+        }
+        heroGreeting.addView(greeting)
+        heroGreeting.addView(label("What would you like to do today?", 12f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+        heroPanel.addView(heroGreeting, LinearLayout.LayoutParams(-1, -2))
+        val voiceRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        hearButton = actionButton("◖  Hear FELRIA") { hearFelria() }.apply { textSize = 13f }
+        voiceRow.addView(hearButton, LinearLayout.LayoutParams(0, dp(44), 1f).apply { rightMargin = dp(6) })
+        val volumePanel = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(secondarySurface, dp(15))
+            setPadding(dp(7), 0, dp(7), 0)
+        }
+        val audio = getSystemService(AudioManager::class.java)
+        val maximum = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val volumeText = label("", 11f, cyan, true)
+        volumeSlider = android.widget.SeekBar(this).apply {
+            max = maximum
+            progress = audio.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maximum)
+            progressTintList = android.content.res.ColorStateList.valueOf(cyan)
+            thumbTintList = android.content.res.ColorStateList.valueOf(cyan)
+            contentDescription = "Media volume"
+            setPadding(dp(3), 0, dp(3), 0)
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) {
+                    volumeText.text = "${(value * 100 / maximum)}%"
+                    if (fromUser && unlocked && resumed) {
+                        try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, value, 0) } catch (_: RuntimeException) {}
+                    }
+                }
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
+            })
+        }
+        volumeText.text = "${(volumeSlider.progress * 100 / maximum)}%"
+        volumePanel.addView(label("◖", 15f, cyan))
+        volumePanel.addView(volumeSlider, LinearLayout.LayoutParams(0, dp(42), 1f))
+        volumePanel.addView(volumeText, LinearLayout.LayoutParams(dp(36), -2))
+        voiceRow.addView(volumePanel, LinearLayout.LayoutParams(0, dp(44), 1f))
+        heroPanel.addView(voiceRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(13) })
+        val energyTrack = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            progressTintList = android.content.res.ColorStateList.valueOf(cyan)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x334b5d3b)
+            contentDescription = "Voice sound energy"
+        }
+        heroPanel.addView(energyTrack, LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(9) })
+        voiceCore.onEnergyChanged = { energy -> energyTrack.progress = (energy * 100f).toInt().coerceIn(0, 100) }
+        voiceCore.onVolumeChanged = { value -> if (!volumeSlider.isPressed) volumeSlider.progress = value.coerceIn(0, maximum) }
+        content.addView(heroPanel, panelParams())
 
-        transcript = leftLabel("", 16f, Color.WHITE).apply {
+        homePanel = vertical()
+        val neural = glassPanel()
+        addSectionHeading(neural, "Neural voice", "Setup ›") { showNeuralVoiceSetup() }
+        neuralInfo = leftLabel("", 14f, Color.WHITE, true)
+        neural.addView(neuralInfo)
+        neural.addView(leftLabel("Kokoro · Bella • Local English synthesis", 12f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+        neural.addView(secondaryButton("Speak new text") { showNeuralVoiceSetup() }, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
+        homePanel.addView(neural, panelParams())
+        val quick = glassPanel()
+        addSectionHeading(quick, "Quick actions", "All tools ›") { navigateAssistant("tools") }
+        addTilePair(quick, dashboardTile("☼", "Weather", "Forecast") { researchInput(ResearchKind.CITY, TalkLanguage.EN) },
+            dashboardTile("⌕", "Online search", "Find information") { openSearchPage() })
+        addTilePair(quick, dashboardTile("▷", "Open YouTube", "Phone command") { execute("Open YouTube") },
+            dashboardTile("✦", "Learning journal", "Public knowledge") { showLearningJournal() })
+        homePanel.addView(quick, panelParams())
+        val modes = glassPanel()
+        addSectionHeading(modes, "Assistant mode")
+        val modeButtons = LinearLayout(this)
+        privateModeButton = secondaryButton("◉ Private") { switchToPrivate(); refreshDashboard() }
+        onlineModeButton = secondaryButton("⌕ Online search") { openSearchPage() }
+        modeButtons.addView(privateModeButton, LinearLayout.LayoutParams(0, dp(46), 1f).apply { rightMargin = dp(5) })
+        modeButtons.addView(onlineModeButton, LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(5) })
+        modes.addView(modeButtons)
+        modeInfo = leftLabel("", 12f, muted)
+        modes.addView(modeInfo, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        homePanel.addView(modes, panelParams())
+        val privacy = glassPanel()
+        addSectionHeading(privacy, "Voice & privacy", "Manage ›") { navigateAssistant("settings") }
+        homeVoiceToggle = secondaryButton("") { toggleVoiceReplies() }
+        privacy.addView(homeVoiceToggle, LinearLayout.LayoutParams(-1, dp(48)))
+        privacy.addView(leftLabel("Private session • No history uploads", 13f, cyan), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        privacy.addView(leftLabel("Owner verified by Android", 12f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
+        homePanel.addView(privacy, panelParams())
+        homePanel.addView(dashboardTile("⌘", "Developer upgrades", "Manual changes and model imports") { showDeveloperUpgrades() }, panelParams())
+        content.addView(homePanel)
+
+        conversationPanel = vertical()
+        conversationHeading = leftLabel("Conversation", 24f, Color.WHITE, true)
+        conversationPanel.addView(conversationHeading, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        transcript = leftLabel("", 15f, Color.WHITE).apply {
             background = rounded(secondarySurface, dp(18))
             setPadding(dp(14), dp(12), dp(14), dp(12))
             visibility = View.GONE
         }
-        content.addView(transcript, LinearLayout.LayoutParams(-1, -2).apply { leftMargin = dp(24); bottomMargin = dp(10) })
-        val answer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(16))
-            background = rounded(cardSurface, dp(22))
-        }
+        conversationPanel.addView(transcript, LinearLayout.LayoutParams(-1, -2).apply { leftMargin = dp(32); bottomMargin = dp(10) })
+        val answer = glassPanel(16, 21)
         answer.addView(leftLabel("FELRIA", 12f, cyan, true))
         val learned = try { KnowledgeJournal.hasUnread(this) } catch (_: Exception) { false }
-        response = leftLabel(if (learned) "I found something new! Shall we explore it?" else "What would you like to know?", 19f, Color.WHITE)
+        response = leftLabel(if (learned) "I found something new! Shall we explore it?" else "Hello, Master. How may I help?", 17f, Color.WHITE)
         response.setLineSpacing(dp(4).toFloat(), 1f)
-        answer.addView(response, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-        resultDetails = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        answer.addView(response, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(9) })
+        resultDetails = vertical()
         answer.addView(resultDetails, LinearLayout.LayoutParams(-1, -2))
-        content.addView(answer, LinearLayout.LayoutParams(-1, -2))
-        val shortcuts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        shortcuts.addView(secondaryButton("Weather") { researchInput(ResearchKind.CITY, TalkLanguage.EN) }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(4) })
-        shortcuts.addView(secondaryButton("Look up") { researchInput(ResearchKind.WIKIPEDIA, TalkLanguage.EN) }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(4) })
-        content.addView(shortcuts, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        conversationPanel.addView(answer, panelParams())
+        chatShortcuts = glassPanel()
+        addSectionHeading(chatShortcuts, "Try asking")
+        addTilePair(chatShortcuts, dashboardTile("◌", "Say hello", "") { execute("Hello FELRIA") },
+            dashboardTile("✦", "Tell a joke", "") { execute("Tell me a joke") })
+        addTilePair(chatShortcuts, dashboardTile("◷", "Current time", "") { execute("What time is it?") },
+            dashboardTile("♡", "Thank her", "") { execute("Thank you") })
+        conversationPanel.addView(chatShortcuts, panelParams())
+        searchShortcuts = glassPanel()
+        addSectionHeading(searchShortcuts, "Public research")
+        addTilePair(searchShortcuts, dashboardTile("☼", "Weather", "Choose city") { researchInput(ResearchKind.CITY, TalkLanguage.EN) },
+            dashboardTile("⌕", "Look up", "Search sources") { showResearchTools() })
+        searchShortcuts.addView(leftLabel("Only approved public questions are sent to search providers.", 12f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        conversationPanel.addView(searchShortcuts, panelParams())
+        content.addView(conversationPanel)
+
+        toolsPanel = vertical()
+        toolsPanel.addView(pageHeading("Tools", "Explore what FELRIA can help you with."))
+        listOf(
+            dashboardTile("⌕", "Online research", "Search public sources") { openSearchPage() },
+            dashboardTile("◖", "Neural voice setup", "Local Kokoro voice") { showNeuralVoiceSetup() },
+            dashboardTile("◌", "Offline speech models", "Speech recognition") { openOfflineSpeechLab() },
+            dashboardTile("◎", "Owner voice practice", "Local practice recordings") { openVoicePractice() },
+            dashboardTile("✦", "Learning journal", "Public knowledge collection") { showLearningJournal() },
+            dashboardTile("▤", "Private memory", "Encrypted local notes") { showMemory() },
+            dashboardTile("◇", "Privacy shield", "Network and protection controls") { showPrivacyShield() },
+            dashboardTile("⌘", "Developer upgrades", "Manual changes only") { showDeveloperUpgrades() },
+            dashboardTile("◷", "Battery & hands-free", "Power and assistant capabilities") { showPowerStatus() },
+            dashboardTile("⋯", "All tools", "Additional controls") { showAssistantTools() }
+        ).forEach { toolsPanel.addView(it, panelParams()) }
+        content.addView(toolsPanel)
+
+        settingsPanel = vertical()
+        settingsPanel.addView(pageHeading("Settings", "Control your experience."))
+        val profile = glassPanel()
+        profile.addView(leftLabel("Llyod", 20f, Color.WHITE, true))
+        profile.addView(leftLabel("Preferred address: Master", 13f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+        settingsPanel.addView(profile, panelParams())
+        val switches = glassPanel()
+        addSectionHeading(switches, "Voice & privacy")
+        settingsVoiceToggle = secondaryButton("") { toggleVoiceReplies() }
+        switches.addView(settingsVoiceToggle, LinearLayout.LayoutParams(-1, dp(48)))
+        captureToggle = secondaryButton("") {
+            capturePrefs.edit().putBoolean("allowed", !screenshotsAllowed()).apply()
+            applyCapturePolicy()
+            refreshDashboard()
+        }
+        switches.addView(captureToggle, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
+        switches.addView(leftLabel("Screenshots and screen recording may expose visible conversations. Keys, private-note and voice-practice dialogs stay protected.", 12f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(9) })
+        switches.addView(secondaryButton("Network lockdown / privacy shield") { showPrivacyShield() }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(10) })
+        settingsPanel.addView(switches, panelParams())
+        listOf(
+            dashboardTile("◖", "Android fallback voice", "Choose an installed offline voice") { showVoiceOptions() },
+            dashboardTile("⌕", "Search provider", "Public references or optional Brave Search") { showWebSearchProvider() },
+            dashboardTile("✦", "Automatic learning", "Manage public knowledge collection") { showFeatureAuthorization() },
+            dashboardTile("◇", "Security check", "Android device security settings") { securityCheck() },
+            dashboardTile("⌘", "Developer upgrades", "Protected manual changes") { showDeveloperUpgrades() },
+            dashboardTile("×", "Clear current conversation", "Remove the visible exchange") { clearConversation() }
+        ).forEach { settingsPanel.addView(it, panelParams()) }
+        val version = packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+        settingsPanel.addView(label("FELRIA $version", 12f, muted), LinearLayout.LayoutParams(-1, dp(40)))
+        content.addView(settingsPanel)
+
         cancelWaitingButton = secondaryButton("Cancel waiting internet request") { cancelWaitingResearch(true) }
         cancelWaitingButton.visibility = if (PendingResearchQueue.peek() != null) View.VISIBLE else View.GONE
-        content.addView(cancelWaitingButton, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
+        content.addView(cancelWaitingButton, panelParams())
 
-        val composer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(10), dp(10), dp(8))
-            background = rounded(cardSurface, dp(24), secondarySurface)
-        }
+        composerPanel = glassPanel(9, 19)
         val inputRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val mic = secondaryButton("Mic") { openVoiceInput() }.apply { contentDescription = "Tap to speak" }
+        inputRow.addView(mic, LinearLayout.LayoutParams(dp(48), dp(44)).apply { rightMargin = dp(6) })
         field = ProtectedEditText(this).apply {
             hint = "Ask FELRIA..."
             setHintTextColor(muted)
             setTextColor(Color.WHITE)
             setSingleLine(true)
-            textSize = 16f
+            textSize = 15f
             filters = arrayOf(InputFilter.LengthFilter(500))
             imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             protectPrivateInput(this)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = rounded(backgroundColorForField(), dp(16))
+            setPadding(dp(11), dp(6), dp(11), dp(6))
+            background = rounded(backgroundColorForField(), dp(13), 0x305b7650)
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEND) { submit(); true } else false
             }
         }
-        inputRow.addView(field, LinearLayout.LayoutParams(0, dp(52), 1f).apply { rightMargin = dp(6) })
-        sendButton = actionButton("Send") { submit() }
-        inputRow.addView(sendButton, LinearLayout.LayoutParams(dp(76), dp(52)))
-        composer.addView(inputRow, LinearLayout.LayoutParams(-1, -2))
-        val voiceRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        voiceRow.addView(actionButton("Tap to speak") { openVoiceInput() }, LinearLayout.LayoutParams(0, dp(50), 1f).apply { rightMargin = dp(4) })
-        hearButton = secondaryButton("Hear FELRIA") { hearFelria() }
-        voiceRow.addView(hearButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply { leftMargin = dp(4) })
-        composer.addView(voiceRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
-        composer.addView(label("Local speech • Review words before sending", 12f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-        root.addView(composer, LinearLayout.LayoutParams(-1, -2))
+        inputRow.addView(field, LinearLayout.LayoutParams(0, dp(44), 1f).apply { rightMargin = dp(6) })
+        sendButton = actionButton("Send") { submit() }.apply { textSize = 13f }
+        inputRow.addView(sendButton, LinearLayout.LayoutParams(dp(60), dp(44)))
+        composerPanel.addView(inputRow)
+        composerPanel.addView(label("Local speech • Review words before sending", 10f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        root.addView(composerPanel, LinearLayout.LayoutParams(-1, -2))
+        val bottom = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(cardSurface, dp(20))
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        navigationButtons.clear()
+        listOf(Triple("home", "⌂", "Home"), Triple("chat", "◌", "Chat"), Triple("search", "⌕", "Search"),
+            Triple("tools", "▦", "Tools"), Triple("settings", "⚙", "Settings")).forEach { (key, icon, name) ->
+            val button = secondaryButton("$icon\n$name") {
+                when (key) {
+                    "search" -> openSearchPage()
+                    "chat" -> { if (onlineMode) switchToPrivate(); navigateAssistant("chat") }
+                    else -> navigateAssistant(key)
+                }
+            }.apply { textSize = 11f; maxLines = 2; contentDescription = name; setPadding(0, 0, 0, 0) }
+            navigationButtons[key] = button
+            bottom.addView(button, LinearLayout.LayoutParams(0, dp(52), 1f).apply { leftMargin = dp(2); rightMargin = dp(2) })
+        }
+        root.addView(bottom, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
         setContentView(root)
+        navigateAssistant("home")
         root.requestFocus()
         window.decorView.post { resumePendingResearch() }
+    }
+
+    private fun vertical() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun glassPanel(padding: Int = 14, radius: Int = 22) = vertical().apply {
+        background = rounded(cardSurface, dp(radius))
+        setPadding(dp(padding), dp(padding), dp(padding), dp(padding))
+    }
+    private fun panelParams() = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(11) }
+
+    private fun addSectionHeading(panel: LinearLayout, title: String, actionLabel: String? = null, action: (() -> Unit)? = null) {
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        row.addView(leftLabel(title, 16f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+        if (actionLabel != null && action != null) {
+            row.addView(secondaryButton(actionLabel, action).apply {
+                textSize = 12f; setTextColor(cyan); background = rounded(cardSurface, dp(12))
+            }, LinearLayout.LayoutParams(-2, dp(40)))
+        }
+        panel.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(9) })
+    }
+
+    private fun pageHeading(title: String, subtitle: String) = vertical().apply {
+        addView(leftLabel(title, 26f, Color.WHITE, true))
+        addView(leftLabel(subtitle, 13f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(14) })
+    }
+
+    private fun dashboardTile(icon: String, title: String, subtitle: String, action: () -> Unit): LinearLayout =
+        LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(secondarySurface, dp(17))
+            setPadding(dp(10), dp(12), dp(10), dp(12))
+            minimumHeight = dp(64)
+            val tileIcon = label(icon, 21f, cyan).apply { background = rounded(cardSurface, dp(12)) }
+            addView(tileIcon, LinearLayout.LayoutParams(dp(34), dp(34)))
+            val copy = vertical()
+            copy.addView(leftLabel(title, 13f, Color.WHITE, true))
+            if (subtitle.isNotBlank()) copy.addView(leftLabel(subtitle, 11f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            addView(copy, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(9) })
+            filterTouchesWhenObscured = true
+            isFocusable = true
+            contentDescription = if (subtitle.isBlank()) title else "$title, $subtitle"
+            setOnClickListener { if (unlocked && resumed && versionApproved) action() }
+        }
+
+    private fun addTilePair(panel: LinearLayout, first: View, second: View) {
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        row.addView(first, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4) })
+        row.addView(second, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
+        panel.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
+    }
+
+    private fun navigateAssistant(page: String) {
+        if (!unlocked || !versionApproved || !::homePanel.isInitialized) return
+        currentPage = page
+        val home = page == "home"
+        val chat = page == "chat" || page == "search"
+        heroPanel.visibility = if (home || chat) View.VISIBLE else View.GONE
+        heroGreeting.visibility = if (home) View.VISIBLE else View.GONE
+        voiceCore.layoutParams = LinearLayout.LayoutParams(-1, dp(if (home) 256 else 135))
+        homePanel.visibility = if (home) View.VISIBLE else View.GONE
+        conversationPanel.visibility = if (chat) View.VISIBLE else View.GONE
+        conversationHeading.text = if (page == "search") "Search with FELRIA" else "Conversation"
+        chatShortcuts.visibility = if (page == "chat") View.VISIBLE else View.GONE
+        searchShortcuts.visibility = if (page == "search") View.VISIBLE else View.GONE
+        toolsPanel.visibility = if (page == "tools") View.VISIBLE else View.GONE
+        settingsPanel.visibility = if (page == "settings") View.VISIBLE else View.GONE
+        composerPanel.visibility = if (home || chat) View.VISIBLE else View.GONE
+        navigationButtons.forEach { (key, button) ->
+            button.background = rounded(if (key == page) secondarySurface else Color.TRANSPARENT, dp(14))
+            button.setTextColor(if (key == page) cyan else muted)
+            button.isSelected = key == page
+        }
+        if (!home && !chat) {
+            field.clearFocus()
+            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                .hideSoftInputFromWindow(field.windowToken, 0)
+        }
+        refreshDashboard()
+        answerScroll.post { if (currentPage == page) answerScroll.scrollTo(0, 0) }
+    }
+
+    private fun openSearchPage() {
+        if (onlineMode && !PrivacyPolicy.networkLocked(this)) navigateAssistant("search")
+        else enableOnlineMode()
+    }
+
+    private fun showReplyPage() {
+        if (::conversationPanel.isInitialized) {
+            val target = if (onlineMode) "search" else "chat"
+            if (currentPage != target) navigateAssistant(target)
+        }
+    }
+
+    private fun refreshDashboard() {
+        if (!::homeVoiceToggle.isInitialized || !::captureToggle.isInitialized) return
+        val voiceText = if (voiceRepliesEnabled()) "Voice replies: On" else "Voice replies: Off"
+        homeVoiceToggle.text = voiceText
+        settingsVoiceToggle.text = voiceText
+        captureToggle.text = if (screenshotsAllowed()) "Screenshots: Allowed" else "Screenshots: Blocked"
+        neuralInfo.text = if (NeuralVoiceModel.installed(this)) "Neural model installed" else "Install neural voice"
+        modeInfo.text = if (onlineMode) "Online search • Only approved public questions" else "Private mode • Local conversation"
+        privateModeButton.setTextColor(if (!onlineMode) cyan else Color.WHITE)
+        onlineModeButton.setTextColor(if (onlineMode) cyan else Color.WHITE)
+        try { volumeSlider.progress = getSystemService(AudioManager::class.java).getStreamVolume(AudioManager.STREAM_MUSIC) } catch (_: RuntimeException) {}
+    }
+
+    private fun toggleVoiceReplies() {
+        if (!unlocked || !resumed) return
+        val enabled = !voiceRepliesEnabled()
+        voicePrefs.edit().putBoolean("replies_enabled", enabled).apply()
+        if (!enabled) stopSpeechPlayback()
+        refreshDashboard()
+    }
+
+    private fun clearConversation() {
+        if (!unlocked || !resumed) return
+        cancelResearch()
+        cancelWaitingResearch(false)
+        stopSpeechPlayback()
+        field.text.clear()
+        transcript.text = ""
+        transcript.visibility = View.GONE
+        clearAnswerDetails()
+        response.text = "Hello, Master. How may I help?"
+        navigateAssistant("chat")
+        if (onlineMode) switchToPrivate()
+    }
+
+    @Deprecated("Platform back callback")
+    override fun onBackPressed() {
+        if (unlocked && ::homePanel.isInitialized && currentPage != "home") navigateAssistant("home")
+        else super.onBackPressed()
+    }
+
+    private fun screenshotsAllowed() = capturePrefs.getBoolean("allowed", true)
+    private fun applyCapturePolicy() {
+        if (unlocked && screenshotsAllowed()) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
 
     private fun backgroundColorForField() = Color.rgb(12, 19, 12)
@@ -446,9 +785,8 @@ class MainActivity : Activity() {
                 if (!unlocked || !resumed || !versionApproved) return@setItems
                 when (index) {
                     0 -> {
-                        val enabled = !voiceRepliesEnabled()
-                        voicePrefs.edit().putBoolean("replies_enabled", enabled).apply()
-                        if (!enabled) stopSpeechPlayback()
+                        toggleVoiceReplies()
+                        val enabled = voiceRepliesEnabled()
                         android.widget.Toast.makeText(this, if (enabled) "Voice replies on" else "Voice replies off", android.widget.Toast.LENGTH_SHORT).show()
                     }
                     1 -> showVoiceOptions()
@@ -461,16 +799,7 @@ class MainActivity : Activity() {
                     8 -> securityCheck()
                     9 -> showDeveloperUpgrades()
                     10 -> showPowerStatus()
-                    11 -> {
-                        cancelResearch()
-                        cancelWaitingResearch(false)
-                        stopSpeechPlayback()
-                        field.text.clear()
-                        transcript.text = ""
-                        transcript.visibility = View.GONE
-                        clearAnswerDetails()
-                        response.text = "What would you like to know?"
-                    }
+                    11 -> clearConversation()
                     12 -> showWebSearchProvider()
                     13 -> showFeatureAuthorization()
                     14 -> showNeuralVoiceSetup()
@@ -485,11 +814,12 @@ class MainActivity : Activity() {
         onlineStatus.text = "Private assistant"
         field.hint = "Ask FELRIA..."
         sendButton.text = "Send"
+        if (currentPage == "search") navigateAssistant("chat") else refreshDashboard()
     }
 
     private fun enableOnlineMode() {
         if (!unlocked || !resumed || !versionApproved) return
-        if (onlineMode && !PrivacyPolicy.networkLocked(this)) return
+        if (onlineMode && !PrivacyPolicy.networkLocked(this)) { navigateAssistant("search"); return }
         val provider = if (searchCredential.configured()) "Brave Search, Wikipedia and Open-Meteo" else "Wikipedia and Open-Meteo"
         present(AlertDialog.Builder(this)
             .setTitle("Online search")
@@ -506,7 +836,10 @@ class MainActivity : Activity() {
                     field.hint = "Search the internet..."
                     sendButton.text = "Search"
                     clearAnswerDetails()
+                    transcript.text = ""
+                    transcript.visibility = View.GONE
                     response.text = "What would you like to search for?"
+                    navigateAssistant("search")
                 } catch (_: Exception) { reply("Could not enable online search.") }
             }.create())
     }
@@ -548,6 +881,7 @@ class MainActivity : Activity() {
 
     private fun execute(raw: String) {
         if (!unlocked || !resumed || !versionApproved) return
+        showReplyPage()
         transcript.text = raw
         transcript.visibility = View.VISIBLE
         clearAnswerDetails()
@@ -737,7 +1071,7 @@ class MainActivity : Activity() {
         val debug = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         present(AlertDialog.Builder(this)
             .setTitle("Privacy shield")
-            .setMessage("Private conversations: no cloud provider, no automatic history upload. Personal notes and approved practice audio use encrypted local storage. Screen capture and app overlays are restricted.\n\nPublic research: " +
+            .setMessage("Private conversations: no cloud provider, no automatic history upload. Personal notes and approved practice audio use encrypted local storage. App overlays are restricted. Screenshot permission: " + (if (screenshotsAllowed()) "allowed in ordinary screens; visible text may be captured." else "blocked.") + " Sensitive key, credential and private-memory dialogs stay protected.\n\nPublic research: " +
                 (if (locked) "Blocked by network lockdown." else "Allowed only after reviewing a standalone public query; obvious secret/identifier patterns are blocked.") +
                 "\n\nPrivate speech: no cloud speech recognition. With the optional neural voice installed, English replies are synthesized inside FELRIA without saving audio or sending text to a system TTS engine. Without it, only selected nonprivate alerts or public results may use an advertised offline system voice. Spoken replies can be heard by people nearby." +
                 "\n\n" + (if (debug) "Development APK: do not trust it with sensitive personal data until production signing and security testing are complete." else "No security system is infallible. Use a trusted keyboard, maintained Android OS and secure screen lock."))
@@ -930,6 +1264,7 @@ class MainActivity : Activity() {
         cancelResearch()
         val serial = ++researchSerial
         clearAnswerDetails()
+        showReplyPage()
         transcript.text = request.query
         transcript.visibility = View.VISIBLE
         if (::answerScroll.isInitialized) answerScroll.scrollTo(0, 0)
@@ -1106,7 +1441,7 @@ class MainActivity : Activity() {
                     reply("Web search token saved locally. Start Online search to retrieve web results.")
                 } catch (_: Exception) { reply("The token could not be saved. Check your provider token and try again.") }
             }.create()
-        present(dialog)
+        presentSensitive(dialog)
     }
 
     private fun addWebSearchChoice(request: ResearchRequest) {
@@ -1148,7 +1483,7 @@ class MainActivity : Activity() {
                     reply("Memory could not be saved. Existing notes were not overwritten.")
                 }
             }
-        present(dialog.create())
+        presentSensitive(dialog.create())
     }
 
     private fun showMemory() {
@@ -1162,7 +1497,7 @@ class MainActivity : Activity() {
                 .setMessage(message)
                 .setPositiveButton("Close", null)
                 .setNegativeButton("Clear memory") { _, _ ->
-                    present(AlertDialog.Builder(this)
+                    presentSensitive(AlertDialog.Builder(this)
                         .setTitle("Delete all private notes?")
                         .setMessage("This cannot be undone. There is no cloud backup.")
                         .setNegativeButton("Cancel", null)
@@ -1177,7 +1512,7 @@ class MainActivity : Activity() {
                         }
                         .create())
                 }.create()
-            present(dialog)
+            presentSensitive(dialog)
         } catch (_: Exception) {
             reply("The private memory vault could not be opened. No notes were changed.")
         }
@@ -1193,7 +1528,7 @@ class MainActivity : Activity() {
         if (!unlocked || !resumed || !versionApproved) return
         val version = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "Unknown" } catch (_: Exception) { "Unknown" }
         val state = try { if (upgradeKey.hasKey()) "Upgrade word configured" else "No upgrade word created yet" } catch (_: Exception) { "Upgrade store unavailable" }
-        present(AlertDialog.Builder(this)
+        presentSensitive(AlertDialog.Builder(this)
             .setTitle("Developer upgrades")
             .setMessage("Installed FELRIA $version\n$state\n\nOrdinary chat, search, voice downloads and automatic learning do not require this word. Manual version approval and pinned Vosk catalog ZIP imports are protected. Codex/GitHub changes and Android APK installation are separately secured by those platforms.")
             .setPositiveButton("Authorize version") { _, _ -> showUpgradeKey { confirmVersionActivation() } }
@@ -1208,7 +1543,7 @@ class MainActivity : Activity() {
         if (!unlocked || !resumed) return
         try {
             if (!upgradeKey.hasKey()) {
-                present(AlertDialog.Builder(this)
+                presentSensitive(AlertDialog.Builder(this)
                     .setTitle("Create your upgrade key")
                     .setMessage("Generate one private, memorable English word of 6–10 letters. It is shown only once and never exported. Android identity verification is required.")
                     .setNegativeButton("Cancel", null)
@@ -1235,7 +1570,7 @@ class MainActivity : Activity() {
                 setPadding(dp(20), dp(8), dp(20), dp(4))
                 addView(input, LinearLayout.LayoutParams(-1, -2))
             }
-            present(AlertDialog.Builder(this)
+            presentSensitive(AlertDialog.Builder(this)
                 .setTitle("Authorize manual upgrade")
                 .setMessage("Enter your private upgrade word or previous 10-letter key. Fresh Android authentication is also required.")
                 .setView(box)
@@ -1267,7 +1602,7 @@ class MainActivity : Activity() {
     }
 
     private fun offerKeyRecovery(description: String) {
-        present(AlertDialog.Builder(this)
+        presentSensitive(AlertDialog.Builder(this)
             .setTitle("Recover upgrade key")
             .setMessage(description + "\n\nFresh Android authentication is required. The old key cannot be retrieved.")
             .setNegativeButton("Cancel", null)
@@ -1279,7 +1614,7 @@ class MainActivity : Activity() {
         if (!unlocked || !resumed) return
         try {
             val key = upgradeKey.generate(rotate, appVersion)
-            present(AlertDialog.Builder(this)
+            presentSensitive(AlertDialog.Builder(this)
                 .setTitle("Your private upgrade key")
                 .setMessage(key + "\n\nThis private word is displayed only once. Save it securely. Never say it aloud, send it in a chat, or share it. Every use still requires Android authentication. You may generate a replacement after identity verification.")
                 .setPositiveButton("I have saved it") { _, _ -> if (unlocked && resumed) showDeveloperUpgrades() }
@@ -1289,7 +1624,7 @@ class MainActivity : Activity() {
 
     private fun confirmVersionActivation() {
         if (!unlocked || !resumed) return
-        present(AlertDialog.Builder(this)
+        presentSensitive(AlertDialog.Builder(this)
             .setTitle("Record manual version approval")
             .setMessage("Your upgrade word was verified. Record approval of this installed version? Normal use is already available. Android separately handles APK installation and signatures.")
             .setNegativeButton("Cancel", null)
@@ -1411,7 +1746,7 @@ class MainActivity : Activity() {
                 if (serial != speechSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) return@runOnUiThread
                 speechWorker = null
                 activeDialog?.dismiss()
-                if (ok) showNeuralVoiceSetup()
+                if (ok) { refreshDashboard(); showNeuralVoiceSetup() }
                 else reply("Could not install the neural voice. Check free space, internet and Network Lockdown, then try again.")
             }
         }
@@ -1458,6 +1793,7 @@ class MainActivity : Activity() {
                     if (TalkLanguage.detect(text) != TalkLanguage.EN) reply("This neural voice currently supports English speech only.")
                     else {
                         clearAnswerDetails()
+                        showReplyPage()
                         response.text = text
                         stopSpeechPlayback()
                         if (!voiceRepliesEnabled()) android.widget.Toast.makeText(this, "Turn on voice replies in Tools first.", android.widget.Toast.LENGTH_SHORT).show()
@@ -1490,7 +1826,7 @@ class MainActivity : Activity() {
                             "en" -> "Hello! I'm FELRIA. It's lovely to hear from you."
                             else -> null
                         }
-                        if (sample != null) reply(sample, publicSpeech = true) else response.text = "Voice selected. This voice will be used when matching-language replies are supported."
+                        if (sample != null) reply(sample, publicSpeech = true) else { showReplyPage(); response.text = "Voice selected. This voice will be used when matching-language replies are supported." }
                     } else reply("This voice could not be selected.")
                 }
             }.setNegativeButton("Cancel", null).create())
@@ -1703,6 +2039,7 @@ class MainActivity : Activity() {
                                 .setNeutralButton("Record again") { _, _ -> requestSpeechTest(model) }
                             if (review.isNotBlank()) dialog.setPositiveButton("Use words") { _, _ ->
                                 if (unlocked && resumed && versionApproved && ::field.isInitialized) {
+                                    showReplyPage()
                                     field.setText(review)
                                     field.setSelection(field.text.length)
                                     response.text = "Review the command and tap Send."
@@ -1777,7 +2114,7 @@ class MainActivity : Activity() {
                 val text = prompt.text.toString().trim()
                 if (text.isBlank()) { reply("Please enter a practice prompt first."); return@setPositiveButton }
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    present(AlertDialog.Builder(this)
+                    presentSensitive(AlertDialog.Builder(this)
                         .setTitle("Microphone access")
                         .setMessage("Allow the microphone only for deliberate practice recordings. After granting access, reopen Owner voice practice. Recording never begins automatically.")
                         .setNegativeButton("Cancel", null)
@@ -1786,7 +2123,7 @@ class MainActivity : Activity() {
                         }.create())
                 } else recordVoicePractice(text)
             }
-            present(builder.create())
+            presentSensitive(builder.create())
         } catch (_: Exception) { reply("Voice practice is unavailable.") }
     }
 
@@ -1796,7 +2133,7 @@ class MainActivity : Activity() {
         cancelVoicePractice()
         stopSpeechPlayback()
         val serial = ++captureSerial
-        present(AlertDialog.Builder(this)
+        presentSensitive(AlertDialog.Builder(this)
             .setTitle("Recording your voice")
             .setMessage("Read aloud now:\n\n" + prompt + "\n\nMicrophone active for up to six seconds.")
             .setCancelable(false)
@@ -1814,7 +2151,7 @@ class MainActivity : Activity() {
                     reply("No usable audio detected. Try again in a quiet room.")
                 } else {
                     pendingVoiceSample = data
-                    present(AlertDialog.Builder(this)
+                    presentSensitive(AlertDialog.Builder(this)
                         .setTitle("Save this private recording?")
                         .setMessage("Save only if you read the prompt exactly and no one else spoke. The recording and manually supplied label will be encrypted locally for future authorized speech development. No upload, no automatic training and no command execution.")
                         .setCancelable(false)
@@ -1845,7 +2182,7 @@ class MainActivity : Activity() {
 
     private fun confirmDeleteVoiceSamples() {
         if (!unlocked || !resumed || !versionApproved) return
-        present(AlertDialog.Builder(this)
+        presentSensitive(AlertDialog.Builder(this)
             .setTitle("Delete all your voice samples?")
             .setMessage("This permanently deletes the locally saved practice audio and its encryption key. Private memory and the upgrade key are not affected.")
             .setNegativeButton("Cancel", null)
@@ -1872,11 +2209,14 @@ class MainActivity : Activity() {
             }.create())
     }
 
-    private fun present(dialog: AlertDialog) {
+    private fun presentSensitive(dialog: AlertDialog) = present(dialog, sensitive = true)
+
+    private fun present(dialog: AlertDialog, sensitive: Boolean = false) {
         if (!unlocked || !resumed) return
         activeDialog?.dismiss()
         activeDialog = dialog
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (sensitive || !screenshotsAllowed()) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.window?.setHideOverlayWindows(true)
         dialog.window?.decorView?.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         dialog.window?.decorView?.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
@@ -1916,6 +2256,7 @@ class MainActivity : Activity() {
     private fun voiceRepliesEnabled() = voicePrefs.getBoolean("replies_enabled", true)
 
     private fun showHologramSpeech(resource: String, player: MediaPlayer?) {
+        if (::headerVoiceState.isInitialized) headerVoiceState.text = "● Voice"
         if (::hologramStatus.isInitialized) hologramStatus.text = "SPEAKING"
         if (::hearButton.isInitialized) hearButton.text = "Stop voice"
         if (::voiceCore.isInitialized) voiceCore.speak(resource, player)
@@ -1923,8 +2264,9 @@ class MainActivity : Activity() {
     }
 
     private fun clearHologramSpeech() {
-        if (::hologramStatus.isInitialized) hologramStatus.text = "READY"
-        if (::hearButton.isInitialized) hearButton.text = "Hear FELRIA"
+        if (::headerVoiceState.isInitialized) headerVoiceState.text = "● Ready"
+        if (::hologramStatus.isInitialized) hologramStatus.text = "●  Ready"
+        if (::hearButton.isInitialized) hearButton.text = "◖  Hear FELRIA"
         if (::voiceCore.isInitialized) voiceCore.stop()
     }
 
@@ -1956,6 +2298,7 @@ class MainActivity : Activity() {
         }
         if (speech.isBlank()) return false
         neuralPending = true
+        if (::headerVoiceState.isInitialized) headerVoiceState.text = "● Voice"
         if (::hologramStatus.isInitialized) hologramStatus.text = "GENERATING VOICE"
         if (::hearButton.isInitialized) hearButton.text = "Stop voice"
         neuralVoice.submit(speech) { clip ->
@@ -2022,12 +2365,10 @@ class MainActivity : Activity() {
         if (!unlocked || !resumed || !versionApproved) return
         if (localVoice != null || activeTtsId != null || neuralPending || neuralPlayback != null) { stopSpeechPlayback(); return }
         val sample = "Hey, Master! I'm FELRIA. It's lovely to hear from you."
-        clearAnswerDetails()
-        response.text = sample
         stopSpeechPlayback()
         val fallback = {
             if (!speakBundled("felria_voice_sample")) {
-                response.text = "$sample (Bundled voice unavailable. Check media volume.)"
+                android.widget.Toast.makeText(this, "Bundled voice unavailable. Check media volume.", android.widget.Toast.LENGTH_LONG).show()
             }
         }
         if (!tryNeuralSpeech(sample, fallback)) fallback()
@@ -2036,6 +2377,7 @@ class MainActivity : Activity() {
     private fun reply(message: String, publicSpeech: Boolean = false) {
         if (!unlocked || !resumed) return
         clearAnswerDetails()
+        showReplyPage()
         response.text = message
         stopSpeechPlayback()
         if (!voiceRepliesEnabled()) return
@@ -2081,6 +2423,11 @@ class MainActivity : Activity() {
     private fun actionButton(text: String, action: () -> Unit) = Button(this).apply {
         this.text = text
         isAllCaps = false
+        minWidth = 0
+        minimumWidth = 0
+        minHeight = 0
+        minimumHeight = 0
+        setPadding(dp(6), dp(3), dp(6), dp(3))
         setTextColor(Color.rgb(20, 32, 12))
         textSize = 16f
         background = rounded(cyan, dp(14))
@@ -2093,7 +2440,7 @@ class MainActivity : Activity() {
         textSize = size
         setTextColor(color)
         gravity = Gravity.CENTER
-        if (bold) typeface = Typeface.DEFAULT_BOLD
+        typeface = Typeface.create(if (bold) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
     }
 
     private fun screenBackground() = GradientDrawable(
