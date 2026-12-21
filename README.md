@@ -34,10 +34,15 @@ The [owner voice verification design](docs/owner-voice-verification.md) requires
 - Select an installed offline TTS voice, use a relaxed speech rate, friendly phrases and a short pink core animation in response to thanks. This is a simulated expression, not sentience or a neural conversational model. Actual voice quality depends on the installed TTS engine. Voice input continues to be disabled pending owner voice verification.
 - See [upgrade authorization and daily knowledge](docs/upgrade-and-knowledge.md).
 
+## v0.5.0 — owner voice practice and speech independence
+After Android authentication and version activation, Owner voice practice requires fresh Android authentication, explicit microphone permission, and deliberate recording. Save up to 24 six-second, 16-kHz mono practice samples with manually supplied labels in a separate AES-GCM encrypted app-private vault. No third-party output, external upload, background recording, command execution or model training. Canceling or leaving the app discards the unsaved recording. Delete all practice samples from the protected dialog. Voice identification and hands-free voice commands are not implemented yet.
+
+[Speech transition plan](docs/speech-transition.md): if a supported Wispr Flow transcription integration is configured and consented later, issue an expiring 30-day lease. Train and evaluate FELRIA's separate local speech components on permitted inputs; do not use Wispr Flow services or outputs to train another model. No active Wispr API integration, credentials, or live expiry exists in this release.
+
 ## Next milestones
 1. Test the starter and authentication gate on the target phone before enabling further voice features.
 2. Implement optional local command routing and wake-word detection in a user-selected Android assistant service.
-3. Integrate Wispr Flow via a secured backend or short-lived access tokens; never embed private API keys.
+3. Optionally integrate Wispr Flow for temporary transcription only, with a server-enforced 30-day lease and short-lived access tokens. See speech transition plan; never embed private API keys.
 4. Add user-approved notification/media integration and a reliable hands-free call-control system through Android Telecom.
 5. Train and evaluate our own small language model separately using the existing Colab notebook.
 

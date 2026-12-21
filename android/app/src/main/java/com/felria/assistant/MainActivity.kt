@@ -1,6 +1,8 @@
 package com.felria.assistant
 
 import android.app.Activity
+import android.Manifest
+import android.content.pm.PackageManager
 import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
@@ -58,6 +60,22 @@ class MainActivity : Activity() {
     private val memory by lazy { LocalMemoryStore(this) }
     private val upgradeKey by lazy { UpgradeKeyStore(this) }
     private val voicePrefs by lazy { getSharedPreferences("voice_style_v1", MODE_PRIVATE) }
+    private val voicePractice by lazy { VoicePracticeStore(this) }
+    private var voiceCapture: VoicePracticeCapture? = null
+    private var captureSerial = 0L
+    private var pendingVoiceSample: ByteArray? = null
+    private val practicePrompts = listOf(
+        "Hey FELRIA, how are you today?",
+        "Open YouTube and play my favorite song.",
+        "Tell me something new you learned today.",
+        "Please wait a moment. Now continue.",
+        "When I finish speaking, give me a reply.",
+        "What is the weather like this morning?",
+        "FELRIA, help me remember my appointment.",
+        "Turn the media volume down a little.",
+        "Let's talk about something interesting.",
+        "Can you understand me when I speak softly?"
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -106,6 +124,7 @@ class MainActivity : Activity() {
         resumed = false
         pendingSuccessAt = null
         pendingAfterAuth = null
+        cancelVoicePractice()
         if (unlocked) lockInterface()
         super.onPause()
     }
@@ -215,6 +234,7 @@ class MainActivity : Activity() {
         root.addView(actionButton("Learning journal") { showLearningJournal() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(actionButton("Upgrade key & features") { showUpgradeKey() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(actionButton("Choose voice") { showVoiceOptions() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
+        root.addView(actionButton("Owner voice practice") { openVoicePractice() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         root.addView(label("Try: Open YouTube · Volume down · Remember that …", 14f, muted),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
         setContentView(scroll)
@@ -523,6 +543,124 @@ class MainActivity : Activity() {
             }.setNegativeButton("Cancel", null).create())
     }
 
+    private fun openVoicePractice() {
+        if (!unlocked || !resumed || !versionApproved) return
+        present(AlertDialog.Builder(this)
+            .setTitle("Owner voice practice")
+            .setMessage("Prepare FELRIA's independent speech recognition with your own recorded voice. Only record yourself; no calls or other people. Recordings are encrypted on this phone, never uploaded, and do not execute commands. This is sample collection, not trained voice verification yet.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Verify identity") { _, _ -> reauthenticate { showVoicePractice() } }
+            .create())
+    }
+
+    private fun showVoicePractice() {
+        if (!unlocked || !resumed || !versionApproved) return
+        try {
+            val count = voicePractice.count()
+            val prompt = EditText(this).apply {
+                setText(practicePrompts[count % practicePrompts.size])
+                setSingleLine(false)
+                filters = arrayOf(InputFilter.LengthFilter(160))
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+                imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            }
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(8), dp(20), dp(4))
+                addView(prompt, LinearLayout.LayoutParams(-1, -2))
+            }
+            val builder = AlertDialog.Builder(this)
+                .setTitle("Voice practice • $count of ${VoicePracticeStore.MAX_SAMPLES}")
+                .setMessage("Read this prompt aloud, or type your own words and read them exactly. Include natural pauses. Do not include passwords, private messages or other people's speech. Each recording lasts up to six seconds.")
+                .setView(box)
+                .setNegativeButton("Close", null)
+                .setNeutralButton("Delete samples") { _, _ -> confirmDeleteVoiceSamples() }
+            if (count < VoicePracticeStore.MAX_SAMPLES) builder.setPositiveButton("Record sample") { _, _ ->
+                if (!unlocked || !resumed || !versionApproved) return@setPositiveButton
+                val text = prompt.text.toString().trim()
+                if (text.isBlank()) { reply("Please enter a practice prompt first."); return@setPositiveButton }
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    present(AlertDialog.Builder(this)
+                        .setTitle("Microphone access")
+                        .setMessage("Allow the microphone only for deliberate practice recordings. After granting access, reopen Owner voice practice. Recording never begins automatically.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Request permission") { _, _ ->
+                            if (unlocked && resumed && versionApproved) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 702)
+                        }.create())
+                } else recordVoicePractice(text)
+            }
+            present(builder.create())
+        } catch (_: Exception) { reply("Voice practice is unavailable.") }
+    }
+
+    private fun recordVoicePractice(prompt: String) {
+        if (!unlocked || !resumed || !versionApproved ||
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        cancelVoicePractice()
+        tts?.stop()
+        val serial = ++captureSerial
+        present(AlertDialog.Builder(this)
+            .setTitle("Recording your voice")
+            .setMessage("Read aloud now:\n\n" + prompt + "\n\nMicrophone active for up to six seconds.")
+            .setCancelable(false)
+            .setNegativeButton("Cancel") { _, _ -> cancelVoicePractice(); reply("Recording discarded.") }
+            .create())
+        val capture = VoicePracticeCapture { data ->
+            runOnUiThread {
+                if (serial != captureSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) {
+                    data?.fill(0)
+                    return@runOnUiThread
+                }
+                voiceCapture = null
+                if (data == null) {
+                    activeDialog?.dismiss()
+                    reply("No usable audio detected. Try again in a quiet room.")
+                } else {
+                    pendingVoiceSample = data
+                    present(AlertDialog.Builder(this)
+                        .setTitle("Save this private recording?")
+                        .setMessage("Save only if you read the prompt exactly and no one else spoke. The recording and manually supplied label will be encrypted locally for future authorized speech development. No upload, no automatic training and no command execution.")
+                        .setCancelable(false)
+                        .setNegativeButton("Discard") { _, _ -> cancelVoicePractice(); reply("Recording discarded.") }
+                        .setPositiveButton("Save locally") { _, _ ->
+                            if (!unlocked || !resumed || !versionApproved || pendingVoiceSample !== data) {
+                                data.fill(0)
+                                return@setPositiveButton
+                            }
+                            try { voicePractice.save(prompt, data); reply("Voice sample saved privately. Thank you!") }
+                            catch (_: Exception) { reply("I could not save the recording.") }
+                            finally { data.fill(0); pendingVoiceSample = null }
+                        }.create())
+                }
+            }
+        }
+        voiceCapture = capture
+        capture.start()
+    }
+
+    private fun cancelVoicePractice() {
+        captureSerial++
+        voiceCapture?.cancel()
+        voiceCapture = null
+        pendingVoiceSample?.fill(0)
+        pendingVoiceSample = null
+    }
+
+    private fun confirmDeleteVoiceSamples() {
+        if (!unlocked || !resumed || !versionApproved) return
+        present(AlertDialog.Builder(this)
+            .setTitle("Delete all your voice samples?")
+            .setMessage("This permanently deletes the locally saved practice audio and its encryption key. Private memory and the upgrade key are not affected.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ ->
+                if (unlocked && resumed && versionApproved) {
+                    cancelVoicePractice()
+                    try { voicePractice.clear(); reply("Voice practice recordings deleted.") }
+                    catch (_: Exception) { reply("Could not delete all voice practice recordings.") }
+                }
+            }.create())
+    }
+
     private fun securityCheck() {
         if (!unlocked || !resumed || !versionApproved) return
         val locked = getSystemService(KeyguardManager::class.java).isDeviceSecure
@@ -596,6 +734,7 @@ class MainActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        cancelVoicePractice()
         ownerAccess.cancel()
         activeDialog?.dismiss()
         tts?.stop()

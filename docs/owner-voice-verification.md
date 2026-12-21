@@ -1,6 +1,6 @@
 # FELRIA owner-only voice interaction
 
-Status: v0.3.0 adds an Android authentication gate. Speaker identity verification, owner enrollment and voice-first operation remain design requirements. Voice commands are disabled until they can be verified.
+Status: v0.3.0 adds an Android authentication gate; v0.5.0 adds deliberate, owner-approved encrypted voice practice. Speaker matching, trustworthy enrollment, voice-first operation and automatic voice command authorization remain design requirements. Voice commands are disabled until they can be verified.
 
 ## Principle
 FELRIA must not treat a shared wake word or a speech-to-text transcript as proof of identity. Owner-only voice interaction is a gate for spoken requests and personal responses, not an independently reliable identity authenticator. Unknown speakers, uncertain matches, absent enrollment, and verification errors must fail closed. No permissions or sensitive information are released on a failed check.
@@ -52,3 +52,9 @@ No voice templates or training audio may enter the public repository. No user-sp
 7. Test updates with the same signing certificate and stable package ID before trusting the app with important data.
 
 References for gate: https://developer.android.com/reference/android/hardware/biometrics/BiometricPrompt.Builder and https://developer.android.com/identity/sign-in/biometric-auth
+
+## v0.5.0 voice practice acceptance tests (device testing pending)
+- Navigate to Owner voice practice after Android and version activation; require fresh platform identity verification. Deny mic permission and verify no capture. Grant permission and reopen practice; recording must never begin automatically.
+- Explicitly record a short prompt spoken by the owner, then save only after confirmation. The practice vault is separate from private notes and stores a manually supplied label and encrypted PCM audio, not a vendor-generated transcript. Limit 24 samples, six seconds each. The count is not a voice-identity confidence score.
+- Cancel during recording, leave app, rotate or lock screen; microphone capture stops, discarded in-memory samples are wiped and no sample is saved without explicit confirmation. Inspect app-private storage for absence of plaintext raw audio; test deleting all samples and the vault key.
+- Test silence rejection, microphone failure and interruptions. Do not infer speaker identity from these recordings yet. Validate future independent models using a representative authorized validation set and replay/spoof resistance.

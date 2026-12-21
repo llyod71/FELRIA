@@ -1,6 +1,6 @@
 # FELRIA: continual-learning architecture
 
-Status: v0.4.0 implements optional public reference retrieval and local journal only. Independent model training, general conversation and external-service integration are future milestones.
+Status: v0.4.0 implements optional public reference retrieval and local journal only. v0.5.0 adds explicit encrypted owner voice practice sample collection with manually supplied labels. Independent model training, general conversation and external-service integration are future milestones.
 
 ## Long-term objective
 
@@ -47,3 +47,5 @@ Use independently acquired and properly permitted resources, including eligible 
 Large-scale general-purpose language and voice models need substantially more resources than a phone or a typical free notebook runtime. Initial models will be small and narrow in capability. No claim that FELRIA already trains itself, possesses consciousness, or can fully replace general-purpose hosted AI systems.
 
 For the initial bounded network collection and owner-controlled version activation, see [upgrade authorization and daily knowledge](upgrade-and-knowledge.md).
+
+Temporary speech-service transition and an independent local speech pipeline are specified in [speech transition plan](speech-transition.md).
