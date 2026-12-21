@@ -48,7 +48,7 @@ class MainActivity : Activity() {
                 if (engine != null) ttsReady = engine.setLanguage(Locale.getDefault()) >= TextToSpeech.LANG_AVAILABLE
             }
         }
-        val scroll = ScrollView(this).apply { setBackgroundColor(background); isFillViewport = true }
+        val scroll = ScrollView(this).apply { setBackgroundColor(this@MainActivity.background); isFillViewport = true }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
