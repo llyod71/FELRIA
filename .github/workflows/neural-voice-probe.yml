@@ -1,0 +1,72 @@
+name: Verify offline neural voice dependencies
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/neural-voice-probe.yml'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify published runtime and model assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p probe work
+          curl -fsSL --retry 2 https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/tts-models -o work/release.json
+          python - <<'PY'
+          import json
+          j=json.load(open('work/release.json'))
+          a=next(v for v in j['assets'] if v['name']=='kokoro-int8-multi-lang-v1_0.tar.bz2')
+          print({k:a.get(k) for k in ['name','size','digest','browser_download_url']})
+          open('probe/model-asset.json','w').write(json.dumps({k:a.get(k) for k in ['name','size','digest','browser_download_url']}))
+          assert a['digest'].startswith('sha256:')
+          PY
+          curl -fsSL --retry 2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2 -o work/model.tar.bz2
+          python - <<'PY'
+          import hashlib,json,os,tarfile
+          j=json.load(open('probe/model-asset.json'))
+          with open('work/model.tar.bz2','rb') as f: h=hashlib.file_digest(f,'sha256').hexdigest()
+          assert j['digest']=='sha256:'+h and os.path.getsize('work/model.tar.bz2')==j['size']
+          with tarfile.open('work/model.tar.bz2') as t:
+              members=t.getmembers()
+              print('entries:',len(members),'unpacked bytes:',sum(x.size for x in members),'special:',[x.name for x in members if not (x.isdir() or x.isfile())])
+              print('top:', sorted(set(x.name.split('/')[0] for x in members)))
+              assert all(x.isdir() or x.isfile() for x in members)
+              t.extractall('work',filter='data')
+          PY
+          curl -fsSL --retry 2 https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.34/sherpa-onnx-1.12.34.aar -o work/sherpa.aar || curl -fsSL --retry 2 https://huggingface.co/csukuangfj2/sherpa-onnx-libs/resolve/01e3ced56f601a09425296507877b4c878b090aa/android/aar/sherpa-onnx-1.12.34.aar -o work/sherpa.aar
+          printf '%s  %s\n' '43401a1fdf61178da0857f336de579eb1210082f2f547fd907094cc3d609514e' work/sherpa.aar | sha256sum -c -
+          unzip -l work/sherpa.aar | grep -E 'classes.jar|jni/arm64-v8a|jni/armeabi-v7a'
+          unzip -p work/sherpa.aar classes.jar > work/classes.jar
+          jar tf work/classes.jar | grep -E 'OfflineTts.class|OfflineTtsKokoroModelConfig.class|GeneratedAudio.class'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Render genuinely new test sentences with quantized model
+        shell: bash
+        run: |
+          pip install 'sherpa-onnx==1.12.34'
+          python - <<'PY'
+          import sherpa_onnx, pathlib, struct, wave, math, time
+          m=pathlib.Path('work/kokoro-int8-multi-lang-v1_0')
+          cfg=sherpa_onnx.OfflineTtsConfig(model=sherpa_onnx.OfflineTtsModelConfig(kokoro=sherpa_onnx.OfflineTtsKokoroModelConfig(model=str(m/'model.int8.onnx'),voices=str(m/'voices.bin'),tokens=str(m/'tokens.txt'),data_dir=str(m/'espeak-ng-data'),lexicon=str(m/'lexicon-us-en.txt')+','+str(m/'lexicon-zh.txt')),num_threads=2,debug=False))
+          assert cfg.validate()
+          tts=sherpa_onnx.OfflineTts(cfg)
+          phrases={'test_one':'Master, this is a brand new sentence. I generated it with a neural voice, not a recorded reply.','test_two':'Today, I can read a new answer aloud without sending the text anywhere.','test_three':'The time is twelve thirty. I hope the rest of your day goes well!'}
+          for key,text in phrases.items():
+              start=time.monotonic()
+              a=tts.generate(text,sid=2,speed=1.02)
+              x=a.samples
+              assert x and max(abs(v) for v in x)>.01 and sum(abs(v)>.98 for v in x)/len(x)<.08
+              print(key,'sample rate',a.sample_rate,'samples',len(x),'generation seconds',round(time.monotonic()-start,2))
+              with wave.open('probe/'+key+'.wav','wb') as f:
+                  f.setnchannels(1);f.setsampwidth(2);f.setframerate(a.sample_rate)
+                  f.writeframes(struct.pack('<'+'h'*len(x),*(max(-32768,min(32767,int(v*32767))) for v in x)))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FELRIA-neural-voice-probe
+          path: probe/
