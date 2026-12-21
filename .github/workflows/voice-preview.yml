@@ -1,0 +1,30 @@
+name: Render FELRIA emerald voice samples
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "tools/generate_emerald_voice.py"
+      - ".github/workflows/voice-preview.yml"
+permissions:
+  contents: read
+jobs:
+  voice:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Generate public offline speech samples
+        run: |
+          python -m pip install "sherpa-onnx==1.12.34"
+          work="$(mktemp -d)"
+          curl --fail --location --retry 3 -o "$work/model.tar.bz2" "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2"
+          printf '%s  %s\n' '60703707bc05ccd48d60e1eb723f38b07d6e474795a0b6a588d7220400e0f7a4' "$work/model.tar.bz2" | sha256sum --check -
+          tar -xjf "$work/model.tar.bz2" -C "$work"
+          python tools/generate_emerald_voice.py "$work/kokoro-multi-lang-v1_0" emerald-voice
+          test "$(find emerald-voice -name '*.ogg' | wc -l)" -eq 11
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FELRIA-emerald-voice
+          path: emerald-voice/*.ogg
