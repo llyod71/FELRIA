@@ -1,4 +1,4 @@
-name: Build AEVIS Android debug APK
+name: Build FELRIA Android debug APK
 on:
   workflow_dispatch:
   push:
@@ -25,5 +25,5 @@ jobs:
       - run: gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: AEVIS-debug
+          name: FELRIA-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk

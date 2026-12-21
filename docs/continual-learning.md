@@ -1,10 +1,10 @@
-# AEVIS: continual-learning architecture
+# FELRIA: continual-learning architecture
 
 Status: design specification, not implemented. This describes software boundaries and future milestones, not a training dataset.
 
 ## Long-term objective
 
-AEVIS should be usable without third-party generative AI or voice services for its supported tasks. Develop and evaluate independent language understanding, command interpretation, speech recognition and speech synthesis components separately. Fresh world information still requires a network connection or updated trusted local sources. Independence does not imply human consciousness, unlimited knowledge or automatic improvement without evaluation.
+FELRIA should be usable without third-party generative AI or voice services for its supported tasks. Develop and evaluate independent language understanding, command interpretation, speech recognition and speech synthesis components separately. Fresh world information still requires a network connection or updated trusted local sources. Independence does not imply human consciousness, unlimited knowledge or automatic improvement without evaluation.
 
 ## Layer separation
 
@@ -44,4 +44,4 @@ Use independently acquired and properly permitted resources, including eligible 
 - M6: add opt-in supervised scheduled learning within defined resource and data permissions.
 - M7: evaluate independent components and progressively disable optional external services only when the replacement is reliable.
 
-Large-scale general-purpose language and voice models need substantially more resources than a phone or a typical free notebook runtime. Initial models will be small and narrow in capability. No claim that AEVIS already trains itself, possesses consciousness, or can fully replace general-purpose hosted AI systems.
+Large-scale general-purpose language and voice models need substantially more resources than a phone or a typical free notebook runtime. Initial models will be small and narrow in capability. No claim that FELRIA already trains itself, possesses consciousness, or can fully replace general-purpose hosted AI systems.

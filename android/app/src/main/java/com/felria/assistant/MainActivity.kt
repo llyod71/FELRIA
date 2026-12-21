@@ -1,4 +1,4 @@
-package com.aevis.assistant
+package com.felria.assistant
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -66,7 +66,7 @@ class MainActivity : Activity() {
             setPadding(dp(24), dp(36), dp(24), dp(24))
         }
         scroll.addView(root)
-        root.addView(label("AEVIS", 34f, Color.WHITE, true))
+        root.addView(label("FELRIA", 34f, Color.WHITE, true))
         root.addView(label("Android voice assistant", 15f, muted))
         root.addView(VoiceCore(this), LinearLayout.LayoutParams(-1, dp(210)).apply { topMargin = dp(14) })
         response = label("How may I assist you, sir?", 23f, Color.WHITE, true)
@@ -107,7 +107,7 @@ class MainActivity : Activity() {
         tts?.stop()
         AlertDialog.Builder(this)
             .setTitle("Voice privacy")
-            .setMessage("Your installed speech recognizer may process audio online. AEVIS does not save your recordings. For private notes, use typed input instead.")
+            .setMessage("Your installed speech recognizer may process audio online. FELRIA does not save your recordings. For private notes, use typed input instead.")
             .setNegativeButton("Use text", null)
             .setPositiveButton("Continue") { _, _ -> launchRecognizer() }
             .show()
@@ -117,7 +117,7 @@ class MainActivity : Activity() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to AEVIS")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to FELRIA")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
         try { startActivityForResult(intent, voiceRequest) }
@@ -135,12 +135,12 @@ class MainActivity : Activity() {
     private fun execute(raw: String) {
         transcript.text = raw
         val command = raw.lowercase(Locale.ROOT)
-            .replace(Regex("^\\s*(hey\\s+)?aevis[\\s,!:.-]*"), "")
+            .replace(Regex("^\\s*(hey\\s+)?felria[\\s,!:.-]*"), "")
             .trim()
         when {
             command.startsWith("remember ") -> {
                 // Only an explicit save command writes memory; do not echo the note in a notification.
-                val note = raw.replace(Regex("^\\s*(hey\\s+)?aevis[\\s,!:.-]*", RegexOption.IGNORE_CASE), "")
+                val note = raw.replace(Regex("^\\s*(hey\\s+)?felria[\\s,!:.-]*", RegexOption.IGNORE_CASE), "")
                     .replaceFirst(Regex("^remember( that)?\\s+", RegexOption.IGNORE_CASE), "").trim()
                 transcript.text = "Private memory command"
                 confirmMemory(note)
@@ -168,7 +168,7 @@ class MainActivity : Activity() {
                     open(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)), "Opening the dialer. Confirm the number to call.")
                 } else reply("Contact name lookup isn't enabled yet. You can say a phone number.")
             }
-            command in listOf("hello", "hi", "hey", "who are you") -> reply("I am AEVIS, your personal voice assistant.")
+            command in listOf("hello", "hi", "hey", "who are you") -> reply("I am FELRIA, your personal voice assistant.")
             else -> reply("That command isn't available yet. Try opening YouTube or asking me to adjust media volume.")
         }
     }
@@ -257,7 +257,7 @@ class MainActivity : Activity() {
 
     private fun reply(message: String) {
         response.text = message
-        if (ttsReady) tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "aevis-reply")
+        if (ttsReady) tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "felria-reply")
     }
 
     private fun actionButton(text: String, action: () -> Unit) = Button(this).apply {

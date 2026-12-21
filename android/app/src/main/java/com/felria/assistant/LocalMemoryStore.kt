@@ -1,4 +1,4 @@
-package com.aevis.assistant
+package com.felria.assistant
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
@@ -17,7 +17,7 @@ import javax.crypto.spec.GCMParameterSpec
 /** Explicitly saved user notes; no network, automatic transcript capture or cloud backup. */
 internal class LocalMemoryStore(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "memory-v1.json"))
-    private val alias = "aevis_private_memory_v1"
+    private val alias = "felria_private_memory_v1"
     private val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     private fun key(create: Boolean): SecretKey {

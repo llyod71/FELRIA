@@ -1,4 +1,4 @@
-# AEVIS privacy and Shield
+# FELRIA privacy and Shield
 
 ## Local-first data
 - Use no-backup app-internal storage for private records and Android Keystore-backed authenticated encryption. Explicit notes are the initial local-memory feature; do not log everything said or capture raw call audio.
@@ -8,7 +8,7 @@
 - Model inference should increasingly run locally. If resource-intensive nonpersonal model training is needed on external compute, it must be an opt-in process with clear data and cost limits; personal memory stays local. Uninstalling the app or losing the phone may mean losing notes and model files. Future optional encrypted local export must be user-initiated.
 
 ## Initial hardening
-The starter now has cleartext-denial network settings, backup exclusions, explicit local memory consent and an encrypted memory vault. No INTERNET permission is declared yet. Installed recognizer engines and applications launched by AEVIS have their own behavior. TTS selects an advertised offline voice only; if no suitable offline voice is installed, replies are displayed as text.
+The starter now has cleartext-denial network settings, backup exclusions, explicit local memory consent and an encrypted memory vault. No INTERNET permission is declared yet. Installed recognizer engines and applications launched by FELRIA have their own behavior. TTS selects an advertised offline voice only; if no suitable offline voice is installed, replies are displayed as text.
 
 ## Owner verification
 See [owner-only voice interaction](owner-voice-verification.md). Use local voice matching as a command gate, with Android authentication for sensitive actions and voice enrollment. Do not rely on voice alone as strong authentication.

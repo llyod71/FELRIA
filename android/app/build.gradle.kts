@@ -3,14 +3,14 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 android {
-    namespace = "com.aevis.assistant"
+    namespace = "com.felria.assistant"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.aevis.assistant"
+        applicationId = "com.felria.assistant"
         minSdk = 31
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.2.1"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
