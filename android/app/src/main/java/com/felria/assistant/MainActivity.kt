@@ -11,11 +11,7 @@ import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.graphics.BitmapFactory
-import android.graphics.RectF
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
@@ -52,22 +48,22 @@ import java.util.Locale
 import kotlin.math.min
 
 class MainActivity : Activity() {
-    private val cyan = Color.rgb(77, 232, 155)
-    private val muted = Color.rgb(145, 184, 165)
-    private val background = Color.rgb(6, 19, 14)
+    private val cyan = Color.rgb(210, 239, 143)
+    private val muted = Color.rgb(169, 181, 154)
+    private val background = Color.rgb(9, 14, 10)
     private lateinit var transcript: TextView
     private lateinit var response: TextView
     private lateinit var field: EditText
-    private lateinit var voiceCore: VoiceCore
+    private lateinit var voiceCore: ParticleCoreView
     private lateinit var hologramStatus: TextView
     private lateinit var hearButton: Button
     private var activeTtsId: String? = null
     private var ttsSequence = 0L
     private lateinit var resultDetails: LinearLayout
     private lateinit var answerScroll: ScrollView
-    private val cardSurface = Color.rgb(16, 37, 28)
-    private val secondarySurface = Color.rgb(24, 51, 39)
-    private val lilac = Color.rgb(155, 230, 187)
+    private val cardSurface = Color.rgb(24, 34, 22)
+    private val secondarySurface = Color.rgb(37, 49, 31)
+    private val lilac = Color.rgb(191, 210, 153)
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var localVoice: MediaPlayer? = null
@@ -121,6 +117,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_MUSIC
         ownerAccess = OwnerAccessGate(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.setHideOverlayWindows(true)
@@ -237,11 +234,11 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(this@MainActivity.background)
+            background = screenBackground()
             setPadding(dp(24), dp(24), dp(24), dp(24))
         }
         root.addView(label("FELRIA", 34f, Color.WHITE, true))
-        root.addView(VoiceCore(this), LinearLayout.LayoutParams(-1, dp(190)))
+        root.addView(ParticleCoreView(this), LinearLayout.LayoutParams(-1, dp(190)))
         root.addView(label("Private access locked", 23f, Color.WHITE, true))
         lockStatus = label("Verify your identity to continue. Voice verification is not yet available.", 15f, muted)
         root.addView(lockStatus, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(22) })
@@ -290,7 +287,7 @@ class MainActivity : Activity() {
         try { KnowledgeJournal.ensureLowPowerSchedule(this) } catch (_: Exception) {}
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(this@MainActivity.background)
+            background = screenBackground()
             setPadding(dp(16), dp(10), dp(16), dp(12))
             isFocusableInTouchMode = true
         }
@@ -316,19 +313,17 @@ class MainActivity : Activity() {
         root.addView(answerScroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val hero = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = rounded(cardSurface, dp(24))
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(14), dp(12), dp(16))
+            background = rounded(cardSurface, dp(26))
         }
-        voiceCore = VoiceCore(this, portrait = true)
-        hero.addView(voiceCore, LinearLayout.LayoutParams(dp(124), dp(224)))
-        val heroText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), 0, dp(4), 0) }
-        hologramStatus = leftLabel("READY", 11f, cyan, true)
-        heroText.addView(hologramStatus)
-        heroText.addView(leftLabel("I'm here, Master.", 20f, Color.WHITE, true))
-        heroText.addView(leftLabel("Ask me a question or give me a command.", 13f, muted))
-        hero.addView(heroText, LinearLayout.LayoutParams(0, -2, 1f))
+        hologramStatus = label("READY", 11f, cyan, true)
+        hero.addView(hologramStatus, LinearLayout.LayoutParams(-1, -2))
+        voiceCore = ParticleCoreView(this)
+        hero.addView(voiceCore, LinearLayout.LayoutParams(-1, dp(216)))
+        hero.addView(label("I'm here, Master.", 24f, Color.WHITE, true))
+        hero.addView(label("What would you like to do today?", 13f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
         content.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
 
         transcript = leftLabel("", 16f, Color.WHITE).apply {
@@ -396,7 +391,7 @@ class MainActivity : Activity() {
         window.decorView.post { resumePendingResearch() }
     }
 
-    private fun backgroundColorForField() = Color.rgb(8, 24, 17)
+    private fun backgroundColorForField() = Color.rgb(12, 19, 12)
 
     private fun secondaryButton(text: String, action: () -> Unit) = actionButton(text, action).apply {
         setTextColor(Color.WHITE)
@@ -619,7 +614,7 @@ class MainActivity : Activity() {
                 "হ্যালো! আমি FELRIA। আজ তোমাকে কীভাবে সাহায্য করতে পারি?"))
             command in listOf("thank you", "thanks", "thanks felria") -> {
                 reply(l.text("You're welcome! That was kind of you.", "कोई बात नहीं! बहुत प्यारा लगा।", "স্বাগতম! তোমার কথাটা খুব ভালো লাগল।"))
-                if (::voiceCore.isInitialized) voiceCore.blush()
+                // The visualizer reacts to the reply audio itself.
             }
             else -> reply(l.text("I don't understand that command yet. Try a greeting, weather, a Wikipedia lookup, or opening YouTube.",
                 "मैं अभी यह बात नहीं समझ पा रही हूँ। मौसम, विकिपीडिया या यूट्यूब के बारे में पूछकर देखो।",
@@ -1907,7 +1902,7 @@ class MainActivity : Activity() {
     private fun actionButton(text: String, action: () -> Unit) = Button(this).apply {
         this.text = text
         isAllCaps = false
-        setTextColor(Color.rgb(5, 26, 15))
+        setTextColor(Color.rgb(20, 32, 12))
         textSize = 16f
         background = rounded(cyan, dp(14))
         filterTouchesWhenObscured = true
@@ -1922,10 +1917,34 @@ class MainActivity : Activity() {
         if (bold) typeface = Typeface.DEFAULT_BOLD
     }
 
+    private fun screenBackground() = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        intArrayOf(Color.rgb(40, 53, 26), Color.rgb(13, 21, 13), background)
+    )
+
     private fun rounded(color: Int, radius: Int, stroke: Int? = null) = GradientDrawable().apply {
-        setColor(color)
+        when (color) {
+            cardSurface -> {
+                orientation = GradientDrawable.Orientation.TL_BR
+                colors = intArrayOf(0xb24d5b36.toInt(), 0xeb222d20.toInt(), 0xeb111911.toInt())
+                setStroke(dp(1), stroke ?: 0x487c8e60)
+            }
+            secondarySurface -> {
+                orientation = GradientDrawable.Orientation.TOP_BOTTOM
+                colors = intArrayOf(0xbf48573a.toInt(), 0xeb202c1e.toInt())
+                setStroke(dp(1), stroke ?: 0x537b8c60)
+            }
+            cyan -> {
+                orientation = GradientDrawable.Orientation.TL_BR
+                colors = intArrayOf(Color.rgb(226, 248, 167), Color.rgb(185, 217, 109))
+                setStroke(dp(1), 0x88efffb8.toInt())
+            }
+            else -> {
+                setColor(color)
+                if (stroke != null) setStroke(dp(1), stroke)
+            }
+        }
         cornerRadius = radius.toFloat()
-        if (stroke != null) setStroke(dp(1), stroke)
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -1945,105 +1964,4 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private class VoiceCore(context: android.content.Context, private val portrait: Boolean = false) : View(context) {
-        private val images = if (portrait) arrayOf(
-            BitmapFactory.decodeResource(resources, R.drawable.felria_avatar_idle),
-            BitmapFactory.decodeResource(resources, R.drawable.felria_avatar_talk),
-            BitmapFactory.decodeResource(resources, R.drawable.felria_avatar_smile)
-        ) else emptyArray()
-        private var speaking = false
-        private var player: MediaPlayer? = null
-        private var clip = ""
-        private var started = 0L
-        private var frame = 0
-        private var scan = 0f
-        private val tick = object : Runnable {
-            override fun run() {
-                if (!speaking || !isAttachedToWindow) return
-                val elapsed = (SystemClock.uptimeMillis() - started).toInt()
-                val position = try { player?.currentPosition ?: elapsed } catch (_: RuntimeException) { elapsed }
-                val levels = HologramEnvelope.levels[clip]
-                val duration = try { player?.duration ?: 0 } catch (_: RuntimeException) { 0 }
-                val voiced = levels?.getOrNull(position / 100)?.let { it >= 2 } ?: (position / 160 % 4 != 0)
-                val cheerful = clip.endsWith("thanks") || clip.endsWith("joke") || clip.endsWith("happy") || clip.endsWith("sample")
-                frame = if (cheerful && duration > 0 && position > duration - 420) 2
-                    else if (voiced) 1 else if (cheerful || blushing) 2 else 0
-                scan = (elapsed % 1900) / 1900f
-                invalidate()
-                postDelayed(this, 100L)
-            }
-        }
-        fun speak(resource: String, media: MediaPlayer?) {
-            if (!portrait) return
-            removeCallbacks(tick)
-            speaking = true
-            clip = resource
-            player = media
-            started = SystemClock.uptimeMillis()
-            frame = 1
-            contentDescription = "FELRIA is speaking"
-            tick.run()
-        }
-        fun stop() {
-            removeCallbacks(tick)
-            speaking = false
-            player = null
-            frame = 0
-            contentDescription = "FELRIA is ready"
-            invalidate()
-        }
-        override fun onDetachedFromWindow() {
-            stop()
-            super.onDetachedFromWindow()
-        }
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private var blushing = false
-        fun blush() {
-            blushing = true
-            invalidate()
-            postDelayed({ blushing = false; invalidate() }, 3500L)
-        }
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            if (portrait && images.isNotEmpty()) {
-                val bitmap = images[if (speaking) frame else if (blushing) 2 else 0]
-                if (bitmap != null) {
-                    val scale = min(width.toFloat() / bitmap.width, height.toFloat() / bitmap.height)
-                    val w = bitmap.width * scale
-                    val h = bitmap.height * scale
-                    val target = RectF((width - w) / 2f, (height - h) / 2f, (width + w) / 2f, (height + h) / 2f)
-                    paint.style = Paint.Style.FILL
-                    paint.color = Color.WHITE
-                    paint.alpha = if (speaking) 255 else 235
-                    paint.isFilterBitmap = true
-                    canvas.drawBitmap(bitmap, null, target, paint)
-                    if (speaking) {
-                        paint.color = Color.argb(74, 110, 255, 183)
-                        val y = target.top + scan * target.height()
-                        canvas.drawRect(target.left, y, target.right, y + 2f, paint)
-                    }
-                    return
-                }
-            }
-            val cx = width / 2f
-            val cy = height / 2f
-            val radius = min(width, height) * .36f
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 2f
-            for (i in 0..3) {
-                paint.color = if (blushing) Color.argb(235 - i * 45, 255, 143, 183) else Color.argb(235 - i * 45, 77, 232, 155)
-                canvas.drawCircle(cx, cy, radius * (0.52f + i * .16f), paint)
-            }
-            paint.strokeWidth = 3f
-            paint.color = if (blushing) Color.rgb(255, 204, 223) else Color.rgb(184, 255, 216)
-            val wave = android.graphics.Path()
-            val points = floatArrayOf(0f, 0f, -.18f, .2f, -.44f, .42f, -.24f, .16f, 0f, 0f)
-            points.forEachIndexed { index, value ->
-                val x = cx - radius * .54f + index * radius * .12f
-                if (index == 0) wave.moveTo(x, cy) else wave.lineTo(x, cy + value * radius)
-            }
-            canvas.drawPath(wave, paint)
-        }
-    }
 }
-
