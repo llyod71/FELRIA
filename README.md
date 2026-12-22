@@ -127,3 +127,28 @@ For a CodeAssist project already on v0.15.0, replace only MainActivity.kt and Pa
 
 ## v0.16.1 — Android compatibility maintenance
 The two CodeAssist deprecation warnings are addressed: Android 13+ uses OnBackInvokedDispatcher for navigating from non-home tabs back to Home, with the normal Android back action restored on Home and the owner-locked screen. Android 12/12L retain their required legacy back callback with a narrowly scoped deprecation suppression. MainActivity explicitly opts into the platform callback in the manifest. The model archive reader uses TarArchiveInputStream.getNextEntry(); checksum, path, type, size and extraction checks are unchanged. No permissions, security flags, voice features or UI are removed. The Play Protect scan recommendation is controlled by Android/Google and may appear for newly built APKs. Keep it enabled and scan new app versions before installing.
+
+## v0.17.0 — experimental offline wake phrase
+The Home and Tools screens include Hey FELRIA. The owner explicitly starts an
+authenticated foreground session using an installed English (India or US) Vosk
+model; no additional library or model is required. A streaming recognizer
+matches complete wake-phrase word boundaries and optional calibrated recognition
+alias. Say “Hey FELRIA”, pause for the Listening status, and then speak a command.
+A recognized phrase plus command in one utterance is also supported. Vosk
+endpoint detection ends the command after a pause; a command window expires
+after 12 seconds and returns to standby if no words were recognized. The whole
+session ends by 3 minutes. Review returns a private draft, never executes a
+command or sends a search; the microphone is released before review. Use words,
+edit and tap Send separately. To start another session, use Hey FELRIA again.
+Calibrate once if the model misunderstands the name; verify and save the
+recognized alias, not your voice or a secret. Alias is stored locally per model.
+Stop, dismiss, app pause/lock and destruction cancel the listener and discard
+audio. No audio/network transmission, background microphone, persistent wake
+lock or added permissions. Do not confuse wake-word activation with speaker
+identity: current Android authentication and sensitive action confirmations
+remain required. This is continuous foreground ASR, not a dedicated
+low-power DSP hotword model. False positives and missed wake phrases are
+possible, particularly with music, accents and noise. Battery impact and
+accuracy require physical A23 testing. Always-on screen-off activation,
+verified speaker matching, Bluetooth call handling, and automatic post-reply
+rearming are not implemented.

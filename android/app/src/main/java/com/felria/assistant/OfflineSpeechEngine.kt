@@ -239,6 +239,18 @@ internal object OfflineSpeechEngine {
         }
     }
 
+    /** Share the existing verified model and exclusive engine lock with foreground wake recognition. */
+    fun <T> withInstalledModel(ctx: Context, model: SpeechModelSpec, block: (Model) -> T): T {
+        check(busy.compareAndSet(false, true)) { "Speech engine busy" }
+        try {
+            check(installed(ctx, model) && !Thread.currentThread().isInterrupted)
+            LibVosk.setLogLevel(LogLevel.WARNINGS)
+            return Model(folder(ctx, model).absolutePath).use(block)
+        } finally {
+            busy.set(false)
+        }
+    }
+
     fun delete(ctx: Context, model: SpeechModelSpec) {
         check(busy.compareAndSet(false, true)) { "Speech engine busy" }
         try {
@@ -247,3 +259,4 @@ internal object OfflineSpeechEngine {
         } finally { busy.set(false) }
     }
 }
+
