@@ -82,6 +82,7 @@ class MainActivity : Activity() {
     private lateinit var captureToggle: Button
     private val navigationButtons = linkedMapOf<String, Button>()
     private var currentPage = "home"
+    private var modernBackHandler: ModernBackHandler? = null
     private val capturePrefs by lazy { getSharedPreferences("capture_policy_v1", MODE_PRIVATE) }
     private val cardSurface = Color.rgb(24, 34, 22)
     private val secondarySurface = Color.rgb(37, 49, 31)
@@ -146,7 +147,10 @@ class MainActivity : Activity() {
         volumeControlStream = AudioManager.STREAM_MUSIC
         ownerAccess = OwnerAccessGate(this)
         applyCapturePolicy()
-        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
+        if (Build.VERSION.SDK_INT >= 33) {
+            setRecentsScreenshotEnabled(false)
+            modernBackHandler = ModernBackHandler(this)
+        }
         window.setHideOverlayWindows(true)
         window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         window.decorView.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
@@ -259,6 +263,7 @@ class MainActivity : Activity() {
     }
 
     private fun showLocked() {
+        modernBackHandler?.setEnabled(false)
         applyCapturePolicy()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -650,6 +655,7 @@ class MainActivity : Activity() {
         if (!unlocked || !versionApproved || !::homePanel.isInitialized) return
         currentPage = page
         val home = page == "home"
+        modernBackHandler?.setEnabled(!home)
         val chat = page == "chat" || page == "search"
         heroPanel.visibility = if (home || chat) View.VISIBLE else View.GONE
         heroGreeting.visibility = if (home) View.VISIBLE else View.GONE
@@ -723,10 +729,41 @@ class MainActivity : Activity() {
         if (onlineMode) switchToPrivate()
     }
 
-    @Deprecated("Platform back callback")
+    // Isolate Android 13+ platform APIs so the Android 12 compatibility path
+    // never instantiates or resolves these classes.
+    @android.annotation.TargetApi(33)
+    private class ModernBackHandler(private val activity: MainActivity) {
+        private var registered = false
+        private val callback = android.window.OnBackInvokedCallback {
+            if (activity.unlocked && activity.versionApproved) {
+                activity.navigateAssistant("home")
+            }
+        }
+
+        fun setEnabled(enabled: Boolean) {
+            if (enabled == registered) return
+            val dispatcher = activity.onBackInvokedDispatcher
+            if (enabled) {
+                dispatcher.registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback
+                )
+            } else {
+                dispatcher.unregisterOnBackInvokedCallback(callback)
+            }
+            registered = enabled
+        }
+    }
+
+    // Android 12/12L still need the former callback. Android 13+ uses the
+    // dispatcher above; this narrow suppression is for the older OS only.
+    @Deprecated("Android 12 compatibility callback")
+    @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (unlocked && ::homePanel.isInitialized && currentPage != "home") navigateAssistant("home")
-        else super.onBackPressed()
+        if (unlocked && versionApproved && ::homePanel.isInitialized && currentPage != "home") {
+            navigateAssistant("home")
+        } else {
+            super.onBackPressed()
+        }
     }
 
     private fun screenshotsAllowed() = capturePrefs.getBoolean("allowed", true)
@@ -2476,6 +2513,8 @@ class MainActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        modernBackHandler?.setEnabled(false)
+        modernBackHandler = null
         cancelVoicePractice()
         cancelOfflineSpeech()
         cancelResearch()

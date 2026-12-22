@@ -109,7 +109,7 @@ internal object NeuralVoiceModel {
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
                             checkActive(context)
-                            val entry = tar.nextTarEntry ?: break
+                            val entry = tar.nextEntry ?: break
                             check(++entries <= 800)
                             val name = entry.name.trimEnd('/')
                             check(name == top || name.startsWith("$top/"))
