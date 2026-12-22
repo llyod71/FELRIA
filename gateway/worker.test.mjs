@@ -21,7 +21,7 @@ for(const [id,expected,host] of [["openai","OpenAI answer","api.openai.com"],["g
   assert(!("tools" in c.body));if(id!=="claude")assert.equal(c.body.store,false);
 }
 let n=calls.length;
-for(const req of [ask("bad"),ask("__proto__"),ask("gemini","my password is 123"),ask("claude", "x".repeat(181)),ask("openai",question,{history:["private"]}),ask("openai","someone@example.com"),ask("openai","hello\nworld")]) assert.equal((await worker.fetch(req,env)).status,400);
+for(const req of [ask("bad"),ask("__proto__"),ask(["openai"]),ask("gemini","my password is 123"),ask("claude", "x".repeat(181)),ask("openai",question,{history:["private"]}),ask("openai","someone@example.com"),ask("openai","hello\nworld")]) assert.equal((await worker.fetch(req,env)).status,400);
 assert.equal((await worker.fetch(ask("gemini"),{...env,GEMINI_API_KEY:""})).status,503);assert.equal(calls.length,n);
 globalThis.fetch=async()=>new Response("raw provider error with sensitive data",{status:403});
 const wrong=await worker.fetch(ask("openai"),env);assert.equal(wrong.status,502);assert.equal((await wrong.json()).error,"upstream_failed");

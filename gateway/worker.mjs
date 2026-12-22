@@ -64,7 +64,7 @@ export default {
     if(!(req.headers.get("Content-Type")||"").toLowerCase().startsWith("application/json"))return fail(400,"invalid_request");
     let request;try{request=await limited(req.body,4096)}catch{return fail(400,"invalid_request")}
     if(!request||typeof request!=="object"||Array.isArray(request)||Object.keys(request).sort().join(",")!=="provider,question"||
-       !Object.hasOwn(providers,request.provider)||!allowed(request.question))return fail(400,"invalid_request");
+       typeof request.provider!=="string"||!Object.hasOwn(providers,request.provider)||!allowed(request.question))return fail(400,"invalid_request");
     const provider=request.provider,p=providers[provider],key=env[p.secret];
     if(!key)return fail(503,"provider_unconfigured");
     const call=upstream(provider,key,request.question);
