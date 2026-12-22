@@ -152,3 +152,34 @@ possible, particularly with music, accents and noise. Battery impact and
 accuracy require physical A23 testing. Always-on screen-off activation,
 verified speaker matching, Bluetooth call handling, and automatic post-reply
 rearming are not implemented.
+
+## v0.17.1 — voice reliability and live particle animation
+First use of Mic or Start wake listener obtains the appropriate missing verified
+Vosk language pack in the authenticated foreground session. Mic prefers the
+owner-selected language, otherwise the device language (Hindi if Hindi,
+English otherwise); it reuses existing English models and defaults to English
+India or US by locale. Wake only uses English and automatically installs it if
+needed. No model chooser or upgrade word is required for first use. Public
+asset downloads can use Wi-Fi or mobile data, show progress and cancellation,
+and honor Network Lockdown. A disconnected or failed download has a Retry
+button. No microphone recording or conversation is uploaded. Other catalog
+languages remain available under Tools; this is not universal multilingual
+recognition. Microphone permission returns to the requested operation only
+while the authenticated foreground session is still valid; otherwise the
+owner taps again after authentication.
+
+The particle core now gently animates while ready, pulses while preparing or
+generating, reflects real foreground microphone RMS while listening, and
+responds to playback energy multiplied by media volume while speaking. No
+fictional audio energy is shown during ready/preparation. Lower frame rates at
+idle, off-screen throttling, and lifecycle pause limit battery use.
+Wake and microphone dialogs dim less so the core is visible. Hear FELRIA uses
+an immediate bundled neural sample; supported canned replies play before
+dynamic synthesis. Speak new text opens the live voice test directly when
+installed. Unrestricted private text never leaves the app; if neural synthesis
+does not finish within 18 seconds it cancels the UI request with a safe fallback
+or visible text and a one-minute retry cooldown. Shorter spoken excerpts reduce
+initial computation without removing displayed text. Native inference might
+not stop instantly; stale results are discarded, never played. Device testing
+is required for recognition, audio playback, synthesis speed and battery impact.
+No extra permissions, dependencies or background microphone added.

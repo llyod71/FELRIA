@@ -58,7 +58,7 @@ internal class ForegroundWakeListener(
                                 val n = mic.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING)
                                 check(n > 0)
                                 if (canceled.get()) break
-                                if (commandMode) {
+                                run {
                                     var squares = 0.0
                                     for (i in 0 until n) { val v = samples[i] / 32768.0; squares += v * v }
                                     onLevel((sqrt(squares / n) * 400).toInt().coerceIn(0, 100))

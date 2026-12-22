@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.SystemClock
@@ -23,7 +24,11 @@ internal class ParticleCoreView(context: Context) : View(context) {
     private var clip = ""
     private var generatedLevels: FloatArray? = null
     private var generatedPosition: (() -> Int)? = null
-    private var speaking = false
+    private enum class State { READY, PREPARING, LISTENING, SPEAKING }
+    private var state = State.READY
+    private var microphoneLevel = 0f
+    private var foreground = true
+    private val visibleRect = Rect()
     private var startMs = 0L
     private var lastVolumeMs = 0L
     internal var onEnergyChanged: ((Float) -> Unit)? = null
@@ -63,39 +68,73 @@ internal class ParticleCoreView(context: Context) : View(context) {
         }
     }
 
-    internal fun speak(resource: String, media: MediaPlayer?) {
-        stop()
-        clip = resource
-        player = media
-        speaking = true
+    private fun activate(next: State, description: String) {
+        state = next
         startMs = SystemClock.uptimeMillis()
         lastVolumeMs = 0
-        contentDescription = "FELRIA particle sphere, speaking"
-        if (isAttachedToWindow && isShown) postOnAnimation(frame)
+        contentDescription = description
+        restart()
     }
 
-    internal fun speakDynamic(levels: FloatArray, position: () -> Int) {
-        stop()
-        generatedLevels = levels
-        generatedPosition = position
-        speaking = true
-        startMs = SystemClock.uptimeMillis()
-        lastVolumeMs = 0
-        contentDescription = "FELRIA particle sphere, speaking locally"
-        if (isAttachedToWindow && isShown) postOnAnimation(frame)
-    }
-
-    internal fun stop() {
-        speaking = false
-        removeCallbacks(frame)
+    internal fun preparing() {
         player = null
         generatedLevels = null
         generatedPosition = null
+        microphoneLevel = 0f
+        energy = 0f
+        activate(State.PREPARING, "FELRIA particle sphere, processing")
+    }
+
+    internal fun listening() {
+        player = null
+        generatedLevels = null
+        generatedPosition = null
+        microphoneLevel = 0f
+        energy = 0f
+        activate(State.LISTENING, "FELRIA particle sphere, listening")
+    }
+
+    internal fun inputLevel(level: Float) {
+        if (state == State.LISTENING) microphoneLevel = level.coerceIn(0f, 1f)
+    }
+
+    internal fun speak(resource: String, media: MediaPlayer?) {
+        clip = resource
+        player = media
+        generatedLevels = null
+        generatedPosition = null
+        microphoneLevel = 0f
+        activate(State.SPEAKING, "FELRIA particle sphere, speaking")
+    }
+
+    internal fun speakDynamic(levels: FloatArray, position: () -> Int) {
+        player = null
+        generatedLevels = levels
+        generatedPosition = position
+        microphoneLevel = 0f
+        activate(State.SPEAKING, "FELRIA particle sphere, speaking locally")
+    }
+
+    internal fun stop() {
+        player = null
+        generatedLevels = null
+        generatedPosition = null
+        microphoneLevel = 0f
         energy = 0f
         onEnergyChanged?.invoke(0f)
-        phase = 0f
-        contentDescription = "FELRIA particle sphere, ready"
+        activate(State.READY, "FELRIA particle sphere, ready")
         invalidate()
+    }
+
+    internal fun setForeground(active: Boolean) {
+        foreground = active
+        if (active) restart() else removeCallbacks(frame)
+    }
+
+    private fun restart() {
+        removeCallbacks(frame)
+        if (foreground && isAttachedToWindow && isShown && windowVisibility == VISIBLE)
+            postOnAnimation(frame)
     }
 
     private fun amplitude(position: Int): Float {
@@ -121,11 +160,13 @@ internal class ParticleCoreView(context: Context) : View(context) {
 
     private val frame = object : Runnable {
         override fun run() {
-            if (!speaking || !isAttachedToWindow || !isShown || windowVisibility != VISIBLE) return
+            if (!foreground || !isAttachedToWindow || !isShown || windowVisibility != VISIBLE) return
+            // When scrolled out of view, cheaply check for re-entry rather than rendering particles.
+            if (!getLocalVisibleRect(visibleRect)) { postDelayed(this, 250L); return }
             val now = SystemClock.uptimeMillis()
-            val elapsed = (now - startMs).toInt()
+            val elapsed = (now - startMs).coerceAtLeast(0L).toInt()
             val position = try { generatedPosition?.invoke() ?: player?.currentPosition ?: elapsed } catch (_: RuntimeException) { elapsed }
-            if (now - lastVolumeMs >= 150) {
+            if (state == State.SPEAKING && now - lastVolumeMs >= 150) {
                 playbackVolume = try {
                     if (audioManager.isStreamMute(AudioManager.STREAM_MUSIC)) 0f
                     else audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() /
@@ -134,34 +175,41 @@ internal class ParticleCoreView(context: Context) : View(context) {
                 try { onVolumeChanged?.invoke(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)) } catch (_: RuntimeException) {}
                 lastVolumeMs = now
             }
-            val target = (amplitude(position) * playbackVolume).coerceIn(0f, 1f)
-            if (playbackVolume == 0f) energy = 0f
+            val target = when (state) {
+                State.READY -> 0f
+                State.PREPARING -> 0f // motion, not fictitious audio energy
+                State.LISTENING -> microphoneLevel
+                State.SPEAKING -> amplitude(position) * playbackVolume
+            }.coerceIn(0f, 1f)
+            if (state == State.SPEAKING && playbackVolume == 0f) energy = 0f
             else energy += (target - energy) * if (target > energy) .56f else .24f
             onEnergyChanged?.invoke(energy)
-            phase = elapsed / 1000f
+            phase = (now % 120000L) / 1000f
             invalidate()
-            // 30fps only during audible playback; lower refresh rate at zero volume.
-            postDelayed(this, if (playbackVolume > 0f) 33L else 100L)
+            postDelayed(this, when (state) {
+                State.READY -> 85L
+                State.PREPARING -> 50L
+                State.LISTENING -> 40L
+                State.SPEAKING -> 33L
+            })
         }
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (speaking) { removeCallbacks(frame); postOnAnimation(frame) }
+        restart()
     }
     override fun onDetachedFromWindow() {
-        stop()
+        removeCallbacks(frame)
         super.onDetachedFromWindow()
     }
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility != VISIBLE) removeCallbacks(frame)
-        else if (speaking) { removeCallbacks(frame); postOnAnimation(frame) }
+        if (visibility != VISIBLE) removeCallbacks(frame) else restart()
     }
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
-        if (!isVisible) removeCallbacks(frame)
-        else if (speaking) { removeCallbacks(frame); postOnAnimation(frame) }
+        if (!isVisible) removeCallbacks(frame) else restart()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -172,7 +220,13 @@ internal class ParticleCoreView(context: Context) : View(context) {
         val cx = width / 2f
         val cy = height / 2f
         val tilt = .18f
-        val rotation = .35f + sin(phase * .75f) * .48f * energy
+        val activity = when (state) {
+            State.READY -> .20f
+            State.PREPARING -> .68f
+            State.LISTENING -> .42f
+            State.SPEAKING -> .35f
+        }
+        val rotation = .35f + sin(phase * .37f) * (activity + .48f * energy)
         val ca = cos(rotation); val sa = sin(rotation)
         val cb = cos(tilt); val sb = sin(tilt)
         used.fill(0)
@@ -184,13 +238,14 @@ internal class ParticleCoreView(context: Context) : View(context) {
             val rim = (1f - abs(depth)).coerceIn(0f, 1f).pow(2.4f)
             // Smooth irregular surface at rest; extra vibration travels across its skin as speech gets louder.
             val base = .026f * sin(p.phase * 1.7f + p.y * 7) + .019f * cos(p.x * 13 + p.z * 9)
+            val breathing = .023f * sin(phase * 1.8f) + activity * .045f * sin(p.phase * 1.3f - phase * 4f)
             val ripple = energy * (.062f + .064f * sin(p.phase * 2.1f - phase * 12) + .022f * cos(p.y * 23 - phase * 20))
-            val r = radius * (1f + base + ripple)
+            val r = radius * (1f + base + breathing + ripple)
             val perspective = 1f + depth * .057f
             val dx = cx + rx * r * perspective + energy * radius * .012f * sin(phase * 19)
             val dy = cy + ry * r * perspective + energy * radius * .009f * cos(phase * 22)
             val shade = if (depth > 0f) .17f else .065f
-            val brightness = (shade + .72f * rim + energy * .1f * rim).coerceIn(0f, .98f)
+            val brightness = (shade + .78f * rim + (energy * .16f + activity * .10f) * rim).coerceIn(0f, .98f)
             val color = (((ry + 1f) * .5f) * 23).toInt().coerceIn(0, 23)
             val opacity = (brightness * 5).toInt().coerceIn(0, 4)
             val bin = color * 5 + opacity

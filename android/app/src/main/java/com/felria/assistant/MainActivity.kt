@@ -94,6 +94,12 @@ class MainActivity : Activity() {
     private var neuralPending = false
     private var neuralPlayback: NeuralVoiceEngine.PreparedSpeech? = null
     private var neuralPoll: Runnable? = null
+    private var neuralTimeout: Runnable? = null
+    private var neuralSerial = 0L
+    private var neuralBackoffUntil = 0L
+    private var pendingMicAction: (() -> Unit)? = null
+    private var pendingMicUntil = 0L
+    private var pendingMicGranted = false
     // Never persist an unlocked session. Every foreground entry starts with the gate.
     private lateinit var ownerAccess: OwnerAccessGate
     private lateinit var lockStatus: TextView
@@ -208,6 +214,7 @@ class MainActivity : Activity() {
     override fun onPostResume() {
         super.onPostResume()
         resumed = true
+        if (::voiceCore.isInitialized) voiceCore.setForeground(true)
         val success = pendingSuccessAt
         val action = pendingAfterAuth
         pendingSuccessAt = null
@@ -224,7 +231,7 @@ class MainActivity : Activity() {
         if (pendingImport != null) {
             window.decorView.post { resumeManualImport() }
         }
-        if (unlocked && versionApproved) window.decorView.post { resumePendingResearch() }
+        if (unlocked && versionApproved) window.decorView.post { resumePendingResearch(); resumeMicAfterPermission() }
     }
 
     override fun onPause() {
@@ -242,12 +249,15 @@ class MainActivity : Activity() {
         activeDialog = null
         stopSpeechPlayback()
         neuralVoice.unload()
+        if (::voiceCore.isInitialized) voiceCore.setForeground(false)
         super.onPause()
     }
 
     override fun onStop() {
         // Passing through an Android permission overlay should not require another PIN.
         // Actually leaving the app still closes private access.
+        pendingMicAction = null
+        pendingMicGranted = false
         if (unlocked) lockInterface()
         super.onStop()
     }
@@ -441,9 +451,9 @@ class MainActivity : Activity() {
         val wake = glassPanel()
         addSectionHeading(wake, "Hey FELRIA", "Setup ›") { showWakeSetup() }
         wake.addView(leftLabel("Offline wake phrase • Foreground only", 14f, Color.WHITE, true))
-        wake.addView(leftLabel("Say my name, then your command. Review before sending.", 12f, muted),
+        wake.addView(leftLabel("The required English model downloads automatically on first use. Review before sending.", 12f, muted),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
-        wake.addView(actionButton("Start wake listener") { showWakeSetup() },
+        wake.addView(actionButton("Start wake listener") { showWakeSetup(direct = true) },
             LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
         homePanel.addView(wake, panelParams())
         val neural = glassPanel()
@@ -451,7 +461,7 @@ class MainActivity : Activity() {
         neuralInfo = leftLabel("", 14f, Color.WHITE, true)
         neural.addView(neuralInfo)
         neural.addView(leftLabel("Kokoro · Bella • Local English synthesis", 12f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
-        neural.addView(secondaryButton("Speak new text") { showNeuralVoiceSetup() }, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
+        neural.addView(secondaryButton("Speak new text") { if (neuralVoice.ready()) showNeuralVoiceTest() else showNeuralVoiceSetup() }, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
         homePanel.addView(neural, panelParams())
         val quick = glassPanel()
         addSectionHeading(quick, "Quick actions", "All tools ›") { navigateAssistant("tools") }
@@ -1849,7 +1859,7 @@ class MainActivity : Activity() {
                         stopSpeechPlayback()
                         if (!voiceRepliesEnabled()) android.widget.Toast.makeText(this, "Turn on voice replies in Tools first.", android.widget.Toast.LENGTH_SHORT).show()
                         else if (!tryNeuralSpeech(text) { android.widget.Toast.makeText(this, "Neural voice could not generate this sentence.", android.widget.Toast.LENGTH_LONG).show() })
-                            android.widget.Toast.makeText(this, "Install the neural voice first.", android.widget.Toast.LENGTH_SHORT).show()
+                            android.widget.Toast.makeText(this, "Neural voice unavailable or cooling down. Retry in a minute.", android.widget.Toast.LENGTH_LONG).show()
                     }
                 }
             }.create())
@@ -1890,17 +1900,15 @@ class MainActivity : Activity() {
             ?: models.firstOrNull { OfflineSpeechEngine.installed(this, it) }
     }
 
-    private fun showWakeSetup() {
+    private fun showWakeSetup(direct: Boolean = false) {
         if (!unlocked || !resumed || !versionApproved) return
         val model = englishWakeModel()
         if (model == null) {
-            present(AlertDialog.Builder(this)
-                .setTitle("Hey FELRIA • Setup")
-                .setMessage("Install an offline English model first. This experimental listener uses the existing Vosk model. No microphone audio goes to a server.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Choose English model") { _, _ -> showOfflineSpeechLab() }.create())
+            val required = preferredEnglishModel()
+            beginSpeechModelInstall(required) { if (direct) startWakeSession(required, false) else showWakeSetup() }
             return
         }
+        if (direct) { startWakeSession(model, false); return }
         val key = "wake_alias_" + model.id
         val alias = voicePrefs.getString(key, null)
         present(AlertDialog.Builder(this)
@@ -1916,16 +1924,7 @@ class MainActivity : Activity() {
     private fun startWakeSession(model: SpeechModelSpec, calibrate: Boolean) {
         if (!unlocked || !resumed || !versionApproved) return
         if (!OfflineSpeechEngine.installed(this, model)) { showWakeSetup(); return }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            present(AlertDialog.Builder(this)
-                .setTitle("Allow offline microphone")
-                .setMessage("FELRIA needs microphone permission for this listener. After granting permission, open Hey FELRIA again and start listening. It never starts without your tap.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Request permission") { _, _ ->
-                    if (unlocked && resumed && versionApproved) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 703)
-                }.create())
-            return
-        }
+        if (!ensureMicPermission { startWakeSession(model, calibrate) }) return
         cancelWakeSession()
         cancelVoicePractice()
         cancelOfflineSpeech()
@@ -1952,7 +1951,10 @@ class MainActivity : Activity() {
         wakeDialog = dialog
         present(dialog)
         if (!dialog.isShowing) { cancelWakeSession(); return }
+        dialog.window?.setDimAmount(.18f)
         headerVoiceState.text = "● Wake listener"
+        hologramStatus.text = "LOADING SPEECH"
+        voiceCore.preparing()
         val key = "wake_alias_" + model.id
         val listener = ForegroundWakeListener(applicationContext, model, voicePrefs.getString(key, null), calibrate,
             onState = { text ->
@@ -1960,12 +1962,16 @@ class MainActivity : Activity() {
                     if (serial == wakeSerial && wakeDialog === dialog && unlocked && resumed) {
                         stage.text = text
                         hologramStatus.text = text
+                        voiceCore.listening()
                     }
                 }
             },
             onLevel = { value ->
                 runOnUiThread {
-                    if (serial == wakeSerial && wakeDialog === dialog && unlocked && resumed) meter.progress = value
+                    if (serial == wakeSerial && wakeDialog === dialog && unlocked && resumed) {
+                        meter.progress = value
+                        voiceCore.inputLevel(value / 100f)
+                    }
                 }
             },
             onFinish = { words, message ->
@@ -2024,27 +2030,60 @@ class MainActivity : Activity() {
         if (wasListening) {
             if (::headerVoiceState.isInitialized) headerVoiceState.text = "● Ready"
             if (::hologramStatus.isInitialized) hologramStatus.text = "●  Ready"
+            if (::voiceCore.isInitialized) voiceCore.stop()
         }
+    }
+
+    private fun preferredEnglishModel(): SpeechModelSpec =
+        if (voicePrefs.getString("recognition_model", null) == SpeechModelSpec.EN_US.id ||
+            (voicePrefs.getString("recognition_model", null) == null && Locale.getDefault().country == "US"))
+            SpeechModelSpec.EN_US else SpeechModelSpec.EN_IN
+
+    private fun preferredInputModel(): SpeechModelSpec {
+        val selected = voicePrefs.getString("recognition_model", null)
+        return SpeechModelSpec.values().firstOrNull { it.id == selected }
+            ?: if (Locale.getDefault().language == "hi") SpeechModelSpec.HI else englishWakeModel() ?: preferredEnglishModel()
     }
 
     private fun openVoiceInput() {
         if (!unlocked || !resumed || !versionApproved) return
         stopSpeechPlayback()
-        val models = SpeechModelSpec.values()
-        val preferred = voicePrefs.getString("recognition_model", null)
-        val model = models.firstOrNull { it.id == preferred && OfflineSpeechEngine.installed(this, it) }
-            ?: models.firstOrNull { OfflineSpeechEngine.installed(this, it) }
-        if (model != null) requestSpeechTest(model) else openOfflineSpeechLab()
+        val model = preferredInputModel()
+        if (OfflineSpeechEngine.installed(this, model)) requestSpeechTest(model)
+        else beginSpeechModelInstall(model) { requestSpeechTest(model) }
     }
 
     private fun openOfflineSpeechLab() {
         if (!unlocked || !resumed || !versionApproved) return
-        present(AlertDialog.Builder(this)
-            .setTitle("Set up offline voice input")
-            .setMessage("Install a small licensed speech model once, then recognize six-second microphone recordings entirely on your phone. No Google or Wispr transcription and no uploads or saved history. Review the transcript and tap Send yourself; FELRIA does not execute speech automatically. Owner-speaker verification is not yet available.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Continue") { _, _ -> showOfflineSpeechLab() }
-            .create())
+        showOfflineSpeechLab()
+    }
+
+    private fun ensureMicPermission(continuation: () -> Unit): Boolean {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return true
+        pendingMicAction = continuation
+        pendingMicUntil = SystemClock.elapsedRealtime() + 30000L
+        pendingMicGranted = false
+        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 703)
+        return false
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != 703) return
+        pendingMicGranted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        if (!pendingMicGranted) {
+            pendingMicAction = null
+            android.widget.Toast.makeText(this, "Microphone permission denied. Enable it in Settings → Apps → FELRIA → Permissions.", android.widget.Toast.LENGTH_LONG).show()
+        } else window.decorView.post { resumeMicAfterPermission() }
+    }
+
+    private fun resumeMicAfterPermission() {
+        if (!pendingMicGranted || !resumed || !unlocked || !versionApproved) return
+        val action = pendingMicAction
+        pendingMicAction = null
+        pendingMicGranted = false
+        if (action != null && SystemClock.elapsedRealtime() <= pendingMicUntil &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) action()
     }
 
     private fun showOfflineSpeechLab() {
@@ -2075,13 +2114,10 @@ class MainActivity : Activity() {
                 }
                 .create())
         } else {
-            present(AlertDialog.Builder(this)
-                .setTitle("Install " + model.label)
-                .setMessage("Download the official Apache-2.0 Vosk model (approximately ${model.approxMb} MB compressed) from alphacephei.com using Wi-Fi or mobile data. No personal data or audio will be sent. Keep FELRIA open while installing; available storage is required. The archive is bounded and checked for structure. Archive digest must match the pinned catalog. Device testing remains pending.")
-                .setNegativeButton("Back") { _, _ -> showOfflineSpeechLab() }
-                .setPositiveButton("Download") { _, _ ->
-                    if (unlocked && resumed && versionApproved) beginSpeechModelInstall(model)
-                }.create())
+            beginSpeechModelInstall(model) {
+                voicePrefs.edit().putString("recognition_model", model.id).apply()
+                requestSpeechTest(model)
+            }
         }
     }
 
@@ -2136,31 +2172,78 @@ class MainActivity : Activity() {
         worker.start()
     }
 
-    private fun beginSpeechModelInstall(model: SpeechModelSpec) {
+    private fun beginSpeechModelInstall(model: SpeechModelSpec, afterInstalled: (() -> Unit)? = null) {
         if (!unlocked || !resumed || !versionApproved) return
-        if (PrivacyPolicy.networkLocked(this)) { reply("Network Lockdown is on. Allow public model downloads in Privacy Shield first."); return }
+        if (OfflineSpeechEngine.installed(this, model)) { if (afterInstalled != null) afterInstalled() else showSpeechModel(model); return }
+        if (PrivacyPolicy.networkLocked(this)) {
+            present(AlertDialog.Builder(this).setTitle("Language setup paused")
+                .setMessage("Network Lockdown is on. Allow public model downloads in Privacy Shield, then tap the microphone or wake listener again.")
+                .setPositiveButton("Privacy shield") { _, _ -> showPrivacyShield() }.setNegativeButton("Close", null).create())
+            return
+        }
         val network = LiveResearch.network(this)
         if (network == null) {
-            reply("Connect to Wi-Fi or mobile data first. No model or personal information was sent.")
+            present(AlertDialog.Builder(this).setTitle("Internet needed once")
+                .setMessage("FELRIA needs to download " + model.label + " (about " + model.approxMb + " MB) once. Turn on Wi-Fi or mobile data and tap Retry. Your voice stays on this phone.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Retry") { _, _ -> beginSpeechModelInstall(model, afterInstalled) }.create())
             return
         }
         cancelOfflineSpeech()
+        cancelVoicePractice()
+        stopSpeechPlayback()
         val serial = ++speechSerial
-        present(AlertDialog.Builder(this)
-            .setTitle("Installing " + model.label)
-            .setMessage("Downloading a public speech model using your active internet connection. Keep this screen open. Leaving the app or canceling stops installation.")
-            .setCancelable(false)
-            .setNegativeButton("Cancel") { _, _ -> cancelOfflineSpeech(); reply("Model installation canceled.") }
-            .create())
+        val panel = vertical().apply { setPadding(dp(22), dp(8), dp(22), dp(16)) }
+        val info = leftLabel("Downloading " + model.label + " • about " + model.approxMb + " MB", 16f, Color.WHITE, true)
+        panel.addView(info)
+        val progressBar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressTintList = android.content.res.ColorStateList.valueOf(cyan)
+        }
+        panel.addView(progressBar, LinearLayout.LayoutParams(-1, dp(8)).apply { topMargin = dp(14) })
+        panel.addView(leftLabel("One-time setup. No recordings or conversations are sent. Keep FELRIA open.", 12f, muted),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        val dialog = AlertDialog.Builder(this).setTitle("Preparing language automatically")
+            .setView(panel).setCancelable(false)
+            .setNegativeButton("Cancel") { _, _ -> cancelOfflineSpeech(); clearHologramSpeech() }.create()
+        present(dialog)
+        dialog.window?.setDimAmount(.18f)
+        headerVoiceState.text = "● Setup"
+        hologramStatus.text = "PREPARING LANGUAGE"
+        voiceCore.preparing()
         val worker = Thread {
-            val success = try { OfflineSpeechEngine.install(applicationContext, model, network); true }
-                catch (_: Exception) { false }
+            val failure = try {
+                OfflineSpeechEngine.install(applicationContext, model, network) { percent ->
+                    runOnUiThread {
+                        if (serial == speechSerial && unlocked && resumed && !isDestroyed && !isFinishing && activeDialog === dialog) {
+                            progressBar.progress = percent
+                            info.text = if (percent >= 90) "Verifying and installing " + model.label + "…" else "Downloading " + model.label + " • " + (percent * 100 / 89) + "%"
+                        }
+                    }
+                }
+                null
+            } catch (e: Exception) {
+                when (e.message) {
+                    "Model archive digest mismatch" -> "The model failed its integrity check. It was not installed."
+                    "Not enough free storage" -> "Free at least 350 MB of storage and retry."
+                    "Speech engine busy" -> "A previous voice operation is still stopping. Wait a moment and retry."
+                    "Model server unavailable" -> "The model server did not return the download. Check internet and retry."
+                    else -> "Check internet, available storage and Network Lockdown, then retry."
+                }
+            } catch (_: LinkageError) { "The local speech library is unavailable." }
             runOnUiThread {
                 if (serial != speechSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) return@runOnUiThread
                 speechWorker = null
-                activeDialog?.dismiss()
-                if (success) showSpeechModel(model)
-                else reply("Unable to install the model. Check internet, storage and model compatibility, then try again.")
+                dialog.dismiss()
+                clearHologramSpeech()
+                if (failure == null) {
+                    if (afterInstalled != null) afterInstalled() else showSpeechModel(model)
+                } else {
+                    present(AlertDialog.Builder(this).setTitle("Language setup could not finish")
+                        .setMessage(failure)
+                        .setNegativeButton("Close", null)
+                        .setPositiveButton("Retry") { _, _ -> beginSpeechModelInstall(model, afterInstalled) }.create())
+                }
             }
         }
         speechWorker = worker
@@ -2169,16 +2252,7 @@ class MainActivity : Activity() {
 
     private fun requestSpeechTest(model: SpeechModelSpec) {
         if (!unlocked || !resumed || !versionApproved || !OfflineSpeechEngine.installed(this, model)) return
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            present(AlertDialog.Builder(this)
-                .setTitle("Microphone access")
-                .setMessage("Allow microphone access for deliberate offline voice input. After granting it, verify your identity again if needed and tap Tap to speak. Listening never starts automatically.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Request permission") { _, _ ->
-                    if (unlocked && resumed && versionApproved) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 703)
-                }.create())
-            return
-        }
+        if (!ensureMicPermission { requestSpeechTest(model) }) return
         recordOfflineTest(model)
     }
 
@@ -2193,15 +2267,22 @@ class MainActivity : Activity() {
             .setTitle("Listening offline • " + model.label)
             .setMessage("Speak your command now. The microphone stops after six seconds. No recording or result is saved.")
             .setCancelable(false)
-            .setNegativeButton("Cancel") { _, _ -> cancelOfflineSpeech(); cancelVoicePractice(); reply("Speech test canceled.") }
+            .setNegativeButton("Cancel") { _, _ -> cancelOfflineSpeech(); cancelVoicePractice(); clearHologramSpeech() }
             .create())
-        val capture = VoicePracticeCapture { data ->
+        activeDialog?.window?.setDimAmount(.18f)
+        headerVoiceState.text = "● Listening"
+        hologramStatus.text = "LISTENING"
+        voiceCore.listening()
+        val capture = VoicePracticeCapture(onLevel = { level ->
+            runOnUiThread { if (serial == speechSerial && unlocked && resumed) voiceCore.inputLevel(level) }
+        }) { data ->
             runOnUiThread {
                 if (serial != speechSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) {
                     data?.fill(0)
                     return@runOnUiThread
                 }
                 voiceCapture = null
+                clearHologramSpeech()
                 if (data == null) {
                     activeDialog?.dismiss()
                     reply("No usable speech was detected. Try again in a quieter room.")
@@ -2211,8 +2292,12 @@ class MainActivity : Activity() {
                     .setTitle("Recognizing locally")
                     .setMessage("FELRIA is processing this recording on your device. The microphone is off.")
                     .setCancelable(false)
-                    .setNegativeButton("Cancel") { _, _ -> cancelOfflineSpeech(); reply("Speech test canceled.") }
+                    .setNegativeButton("Cancel") { _, _ -> cancelOfflineSpeech(); clearHologramSpeech() }
                     .create())
+                activeDialog?.window?.setDimAmount(.18f)
+                hologramStatus.text = "RECOGNIZING"
+                headerVoiceState.text = "● Processing"
+                voiceCore.preparing()
                 val worker = Thread {
                     val text = try { OfflineSpeechEngine.transcribe(applicationContext, model, data) }
                         catch (_: Exception) { null }
@@ -2222,6 +2307,7 @@ class MainActivity : Activity() {
                         if (serial != speechSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) return@runOnUiThread
                         speechWorker = null
                         activeDialog?.dismiss()
+                        clearHologramSpeech()
                         if (text == null) {
                             reply("Offline recognition could not run. This model or device may be incompatible.")
                         } else {
@@ -2234,6 +2320,7 @@ class MainActivity : Activity() {
                                 .setNeutralButton("Record again") { _, _ -> requestSpeechTest(model) }
                             if (review.isNotBlank()) dialog.setPositiveButton("Use words") { _, _ ->
                                 if (unlocked && resumed && versionApproved && ::field.isInitialized) {
+                                    if (onlineMode) switchToPrivate()
                                     showReplyPage()
                                     field.setText(review)
                                     field.setSelection(field.text.length)
@@ -2468,6 +2555,9 @@ class MainActivity : Activity() {
 
     private fun stopSpeechPlayback() {
         neuralVoice.cancel()
+        neuralSerial++
+        neuralTimeout?.let { window.decorView.removeCallbacks(it) }
+        neuralTimeout = null
         neuralPending = false
         neuralPoll?.let { window.decorView.removeCallbacks(it) }
         neuralPoll = null
@@ -2486,18 +2576,34 @@ class MainActivity : Activity() {
 
     private fun tryNeuralSpeech(message: String, fallback: () -> Unit): Boolean {
         if (!unlocked || !resumed || !versionApproved || !voiceRepliesEnabled() ||
-            !neuralVoice.ready() || TalkLanguage.detect(message) != TalkLanguage.EN) return false
+            !neuralVoice.ready() || TalkLanguage.detect(message) != TalkLanguage.EN ||
+            SystemClock.elapsedRealtime() < neuralBackoffUntil) return false
         // Keep first-stage inference bounded. The complete reply remains displayed.
-        val speech = if (message.length <= 400) message else {
-            val prefix = message.take(360)
+        val speech = if (message.length <= 160) message else {
+            val prefix = message.take(135)
             prefix.substringBeforeLast(' ', prefix) + ". The rest is on your screen."
         }
         if (speech.isBlank()) return false
+        val serial = ++neuralSerial
         neuralPending = true
+        if (::voiceCore.isInitialized) voiceCore.preparing()
         if (::headerVoiceState.isInitialized) headerVoiceState.text = "● Voice"
         if (::hologramStatus.isInitialized) hologramStatus.text = "GENERATING VOICE"
         if (::hearButton.isInitialized) hearButton.text = "Stop voice"
+        val timeout = Runnable {
+            if (serial == neuralSerial && neuralPending && unlocked && resumed) {
+                neuralBackoffUntil = SystemClock.elapsedRealtime() + 60000L
+                stopSpeechPlayback()
+                android.widget.Toast.makeText(this, "Neural voice timed out; using an available safe fallback. Text remains visible.", android.widget.Toast.LENGTH_LONG).show()
+                fallback()
+            }
+        }
+        neuralTimeout = timeout
+        window.decorView.postDelayed(timeout, 18000L)
         neuralVoice.submit(speech) { clip ->
+            if (serial != neuralSerial) { clip?.release(); return@submit }
+            neuralTimeout?.let { window.decorView.removeCallbacks(it) }
+            neuralTimeout = null
             neuralPending = false
             if (!unlocked || !resumed || !versionApproved || !voiceRepliesEnabled() || isDestroyed || isFinishing) {
                 clip?.release()
@@ -2505,6 +2611,7 @@ class MainActivity : Activity() {
                 return@submit
             }
             if (clip == null) {
+                neuralBackoffUntil = SystemClock.elapsedRealtime() + 30000L
                 clearHologramSpeech()
                 fallback()
                 return@submit
@@ -2565,10 +2672,11 @@ class MainActivity : Activity() {
         stopSpeechPlayback()
         val fallback = {
             if (!speakBundled("felria_voice_sample")) {
-                android.widget.Toast.makeText(this, "Bundled voice unavailable. Check media volume.", android.widget.Toast.LENGTH_LONG).show()
+                speakPreviousFallback(sample, true)
             }
         }
-        if (!tryNeuralSpeech(sample, fallback)) fallback()
+        // A bundled sample is immediate and does not depend on slow model initialization.
+        fallback()
     }
 
     private fun reply(message: String, publicSpeech: Boolean = false) {
@@ -2578,13 +2686,13 @@ class MainActivity : Activity() {
         response.text = message
         stopSpeechPlayback()
         if (!voiceRepliesEnabled()) return
+        val knownClip = bundledReply(message)
+        if (knownClip != null && speakBundled(knownClip)) return
         if (tryNeuralSpeech(message) { speakPreviousFallback(message, publicSpeech) }) return
         speakPreviousFallback(message, publicSpeech)
     }
 
-    private fun speakPreviousFallback(message: String, publicSpeech: Boolean) {
-        if (!unlocked || !resumed || !versionApproved || !voiceRepliesEnabled()) return
-        val clip = when (message) {
+    private fun bundledReply(message: String): String? = when (message) {
             "Hi! I am FELRIA, your personal assistant. How can I help today?" -> "felria_voice_hello"
             "You're welcome! That was kind of you." -> "felria_voice_thanks"
             "Why did the phone need glasses? It lost its contacts!" -> "felria_voice_joke"
@@ -2597,9 +2705,16 @@ class MainActivity : Activity() {
             "Media muted." -> "felria_voice_muted"
             else -> null
         }
+
+    private fun speakPreviousFallback(message: String, publicSpeech: Boolean) {
+        if (!unlocked || !resumed || !versionApproved || !voiceRepliesEnabled()) return
+        val clip = bundledReply(message)
         if (clip != null && speakBundled(clip)) return
-        if (!publicSpeech) return
-        val engine = tts ?: return
+        if (!publicSpeech) {
+            if (::hologramStatus.isInitialized) hologramStatus.text = "TEXT REPLY • VOICE UNAVAILABLE"
+            return
+        }
+        val engine = tts ?: run { hologramStatus.text = "OFFLINE VOICE UNAVAILABLE"; return }
         try {
             val language = TalkLanguage.detect(message)
             val preferred = voicePrefs.getString("voice", null)
@@ -2612,9 +2727,13 @@ class MainActivity : Activity() {
                 if (engine.speak(message, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
                     activeTtsId = null
                     clearHologramSpeech()
+                    hologramStatus.text = "OFFLINE VOICE UNAVAILABLE"
                 }
-            } else engine.stop()
-        } catch (_: RuntimeException) { /* Text remains visible if local TTS is unavailable. */ }
+            } else {
+                engine.stop()
+                hologramStatus.text = "OFFLINE VOICE UNAVAILABLE"
+            }
+        } catch (_: RuntimeException) { hologramStatus.text = "VOICE UNAVAILABLE • TEXT SHOWN" }
     }
 
     private fun actionButton(text: String, action: () -> Unit) = Button(this).apply {

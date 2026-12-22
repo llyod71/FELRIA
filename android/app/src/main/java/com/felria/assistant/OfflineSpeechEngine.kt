@@ -50,7 +50,7 @@ internal object OfflineSpeechEngine {
         return dir.isDirectory && ready(dir).isFile && structurallyValid(dir)
     }
 
-    fun install(ctx: Context, model: SpeechModelSpec, network: Network) {
+    fun install(ctx: Context, model: SpeechModelSpec, network: Network, progress: (Int) -> Unit = {}) {
         check(busy.compareAndSet(false, true)) { "Speech engine busy" }
         val base = root(ctx)
         val stage = File(base, ".stage-" + UUID.randomUUID().toString())
@@ -58,14 +58,15 @@ internal object OfflineSpeechEngine {
             check(!PrivacyPolicy.networkLocked(ctx) && !Thread.currentThread().isInterrupted)
             val caps = ctx.getSystemService(ConnectivityManager::class.java).getNetworkCapabilities(network) ?: error("No network")
             check(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
-            if (installed(ctx, model)) return
+            if (installed(ctx, model)) { progress(100); return }
             check(base.isDirectory || base.mkdirs())
             // Previous interrupted install folders contain only public artifacts.
             base.listFiles()?.filter { it.name.startsWith(".stage-") }?.forEach { it.deleteRecursively() }
-            check(base.usableSpace >= MAX_COMPRESSED + MAX_EXPANDED + 20L * 1024 * 1024)
+            check(base.usableSpace >= MAX_COMPRESSED + MAX_EXPANDED + 20L * 1024 * 1024) { "Not enough free storage" }
             check(stage.mkdirs())
             val zip = File(stage, "model.zip")
-            val digest = download(ctx, network, model, zip)
+            val digest = download(ctx, network, model, zip, progress)
+            progress(90)
             check(digest == model.sha256) { "Model archive digest mismatch" }
             val content = File(stage, "content")
             check(content.mkdirs())
@@ -79,6 +80,7 @@ internal object OfflineSpeechEngine {
             val target = folder(ctx, model)
             if (target.exists()) check(target.deleteRecursively())
             check(extracted.renameTo(target)) { "Model could not be activated" }
+            progress(100)
         } finally {
             stage.deleteRecursively()
             busy.set(false)
@@ -132,7 +134,7 @@ internal object OfflineSpeechEngine {
         }
     }
 
-    private fun download(ctx: Context, network: Network, model: SpeechModelSpec, dest: File): String {
+    private fun download(ctx: Context, network: Network, model: SpeechModelSpec, dest: File, progress: (Int) -> Unit): String {
         val conn = network.openConnection(URL(model.url)) as HttpsURLConnection
         conn.connectTimeout = 12000
         conn.readTimeout = 15000
@@ -142,10 +144,11 @@ internal object OfflineSpeechEngine {
         val hash = MessageDigest.getInstance("SHA-256")
         try {
             check(!PrivacyPolicy.networkLocked(ctx) && !Thread.currentThread().isInterrupted)
-            check(conn.responseCode == 200)
+            check(conn.responseCode == 200) { "Model server unavailable" }
             val advertised = conn.contentLengthLong
             check(advertised < 0 || advertised in 1..MAX_COMPRESSED)
             var total = 0L
+            var lastProgress = -1
             conn.inputStream.use { input ->
                 FileOutputStream(dest).use { out ->
                     val buf = ByteArray(32 * 1024)
@@ -157,6 +160,9 @@ internal object OfflineSpeechEngine {
                         check(total <= MAX_COMPRESSED)
                         out.write(buf, 0, n)
                         hash.update(buf, 0, n)
+                        val estimated = if (advertised > 0) advertised else model.approxMb * 1024L * 1024
+                        val percent = (total * 89 / estimated.coerceAtLeast(1L)).toInt().coerceIn(0, 89)
+                        if (percent != lastProgress) { lastProgress = percent; progress(percent) }
                     }
                     check(total > 0 && (advertised < 0 || advertised == total))
                     out.fd.sync()

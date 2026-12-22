@@ -11,7 +11,7 @@ import kotlin.math.abs
 import kotlin.math.max
 
 /** Bounded foreground mic capture. No networking or file writes; cancellation discards audio. */
-internal class VoicePracticeCapture(private val onComplete: (ByteArray?) -> Unit) {
+internal class VoicePracticeCapture(private val onLevel: (Float) -> Unit = {}, private val onComplete: (ByteArray?) -> Unit) {
     private val canceled = AtomicBoolean(false)
     @Volatile private var recorder: AudioRecord? = null
 
@@ -36,10 +36,14 @@ internal class VoicePracticeCapture(private val onComplete: (ByteArray?) -> Unit
                 while (pcm.remaining() >= 2 && !canceled.get()) {
                     val count = audio.read(buffer, 0, minOf(buffer.size, pcm.remaining() / 2), AudioRecord.READ_BLOCKING)
                     check(count > 0)
+                    var squares = 0.0
                     for (i in 0 until count) {
+                        val normalized = buffer[i] / 32768.0
+                        squares += normalized * normalized
                         peak = max(peak, abs(buffer[i].toInt()))
                         pcm.putShort(buffer[i])
                     }
+                    if (!canceled.get()) onLevel((kotlin.math.sqrt(squares / count) * 4).toFloat().coerceIn(0f, 1f))
                 }
                 if (!canceled.get() && pcm.position() >= rate * 2 && peak >= 250) {
                     result = pcm.array().copyOf(pcm.position())
@@ -64,3 +68,4 @@ internal class VoicePracticeCapture(private val onComplete: (ByteArray?) -> Unit
         try { recorder?.stop() } catch (_: Exception) {}
     }
 }
+
