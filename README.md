@@ -205,3 +205,20 @@ Explicit Wikipedia-type questions in Search use Wikipedia even if optional
 general web search is configured. Article extracts and their revision links
 remain visible and attributed; they are not independent fact checks. The
 same privacy review, network lockdown and pending-search internet flow apply.
+
+## 0.19.0 — automatic intent routing
+One composer now handles typed and reviewed voice input. Known local actions
+and private requests stay on the device; supported weather queries, public
+reference questions and live-information requests are routed to their relevant
+services. No Wikipedia or AI-provider chooser is needed. New public requests
+still require destination disclosure and approval. Reasoning automatically
+checks configured gateway routes and selects one based on the request, without
+retrying or failing over after a potentially billed provider call. Official
+Wikipedia extracts are attributed; current information requires a live web
+search connection, otherwise the app can open an approved browser search.
+An approved reasoning request that has not been sent can wait in memory using
+the existing network callback, subject to Android owner authentication,
+lockdown, cancellation and a 30-minute review window. If the gateway origin
+changes, the queued request is canceled. Deterministic intent routing is not
+universal language understanding. Unsupported phone actions never become
+remote commands, and external AI output is displayed as data only.

@@ -93,6 +93,28 @@ internal class IntelligenceClient(private val context: Context, private val netw
     private fun active() {
         check(!cancelled.get() && !Thread.currentThread().isInterrupted && !PrivacyPolicy.networkLocked(context))
     }
+    // Verify the gateway's available routes without sending the question, then make
+    // exactly one generation request. No retry/failover after a possibly billed call.
+    fun requestAutomatically(question: String): JSONObject {
+        require(PublicQueryGuard.allowed(question))
+        val status = request(null)
+        if (status.has("error")) return status
+        val flags = status.optJSONObject("providers")
+        if (status.optInt("version") != 1 || flags == null)
+            return JSONObject().put("error", "Unexpected gateway response.")
+        val q = question.lowercase(java.util.Locale.ROOT)
+        val order = when {
+            Regex("\\b(code|program|calculate|solve|math|debug|formula)\\b").containsMatchIn(q) ->
+                listOf(IntelligenceProvider.OPENAI, IntelligenceProvider.CLAUDE, IntelligenceProvider.GEMINI)
+            Regex("\\b(write|draft|compare|analy[sz]e|summari[sz]e|poem|story)\\b").containsMatchIn(q) ->
+                listOf(IntelligenceProvider.CLAUDE, IntelligenceProvider.GEMINI, IntelligenceProvider.OPENAI)
+            else -> listOf(IntelligenceProvider.GEMINI, IntelligenceProvider.OPENAI, IntelligenceProvider.CLAUDE)
+        }
+        val chosen = order.firstOrNull { flags.optBoolean(it.id) }
+            ?: return JSONObject().put("error", "No online reasoning route is configured. Configure your gateway.")
+        return request(chosen, question)
+    }
+
     fun request(provider: IntelligenceProvider?, question: String? = null): JSONObject {
         active()
         if (provider != null) require(question != null && PublicQueryGuard.allowed(question))

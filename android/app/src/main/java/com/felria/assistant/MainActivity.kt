@@ -74,9 +74,6 @@ class MainActivity : Activity() {
     private lateinit var composerPanel: LinearLayout
     private lateinit var volumeSlider: android.widget.SeekBar
     private lateinit var neuralInfo: TextView
-    private lateinit var modeInfo: TextView
-    private lateinit var privateModeButton: Button
-    private lateinit var onlineModeButton: Button
     private lateinit var homeVoiceToggle: Button
     private lateinit var settingsVoiceToggle: Button
     private lateinit var captureToggle: Button
@@ -463,13 +460,9 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
         val intelligence = glassPanel()
         addSectionHeading(intelligence, "Intelligence Core", "Manage ›") { showIntelligence() }
-        intelligence.addView(leftLabel("Research & reasoning", 14f, Color.WHITE, true))
-        intelligence.addView(leftLabel("Ask public questions or look up public references. Private chat stays local.", 12f, muted),
+        intelligence.addView(leftLabel("Automatic routing", 14f, Color.WHITE, true))
+        intelligence.addView(leftLabel("Ask or give a command below. FELRIA chooses the suitable local action or public information source.", 12f, muted),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
-        intelligence.addView(actionButton("Ask FELRIA online") { chooseIntelligenceProvider() },
-            LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
-        intelligence.addView(secondaryButton("Research Wikipedia") { openWikipediaResearch() },
-            LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
         homePanel.addView(intelligence, panelParams())
         homePanel.addView(wake, panelParams())
         val neural = glassPanel()
@@ -486,17 +479,6 @@ class MainActivity : Activity() {
         addTilePair(quick, dashboardTile("▷", "Open YouTube", "Phone command") { execute("Open YouTube") },
             dashboardTile("✦", "Learning journal", "Public knowledge") { showLearningJournal() })
         homePanel.addView(quick, panelParams())
-        val modes = glassPanel()
-        addSectionHeading(modes, "Assistant mode")
-        val modeButtons = LinearLayout(this)
-        privateModeButton = secondaryButton("◉ Private") { switchToPrivate(); refreshDashboard() }
-        onlineModeButton = secondaryButton("⌕ Online search") { openSearchPage() }
-        modeButtons.addView(privateModeButton, LinearLayout.LayoutParams(0, dp(46), 1f).apply { rightMargin = dp(5) })
-        modeButtons.addView(onlineModeButton, LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(5) })
-        modes.addView(modeButtons)
-        modeInfo = leftLabel("", 12f, muted)
-        modes.addView(modeInfo, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-        homePanel.addView(modes, panelParams())
         val privacy = glassPanel()
         addSectionHeading(privacy, "Voice & privacy", "Manage ›") { navigateAssistant("settings") }
         homeVoiceToggle = secondaryButton("") { toggleVoiceReplies() }
@@ -531,15 +513,11 @@ class MainActivity : Activity() {
             dashboardTile("✦", "Tell a joke", "") { execute("Tell me a joke") })
         addTilePair(chatShortcuts, dashboardTile("◷", "Current time", "") { execute("What time is it?") },
             dashboardTile("♡", "Thank her", "") { execute("Thank you") })
-        chatShortcuts.addView(secondaryButton("Ask FELRIA online") { chooseIntelligenceProvider() },
-            LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
         conversationPanel.addView(chatShortcuts, panelParams())
         searchShortcuts = glassPanel()
         addSectionHeading(searchShortcuts, "Public research")
         addTilePair(searchShortcuts, dashboardTile("☼", "Weather", "Choose city") { researchInput(ResearchKind.CITY, TalkLanguage.EN) },
             dashboardTile("⌕", "Look up", "Search sources") { showResearchTools() })
-        searchShortcuts.addView(secondaryButton("Research Wikipedia") { openWikipediaResearch() },
-            LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
         searchShortcuts.addView(leftLabel("Only approved public questions are sent to search providers.", 12f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         conversationPanel.addView(searchShortcuts, panelParams())
         content.addView(conversationPanel)
@@ -548,7 +526,6 @@ class MainActivity : Activity() {
         toolsPanel.addView(pageHeading("Tools", "Explore what FELRIA can help you with."))
         listOf(
             dashboardTile("✦", "Intelligence Core", "Research and reasoning") { showIntelligence() },
-            dashboardTile("⌕", "Wikipedia research", "Read public references") { openWikipediaResearch() },
             dashboardTile("⌕", "Online research", "Search public sources") { openSearchPage() },
             dashboardTile("◖", "Neural voice setup", "Local Kokoro voice") { showNeuralVoiceSetup() },
             dashboardTile("◌", "Offline speech models", "Speech recognition") { openOfflineSpeechLab() },
@@ -623,7 +600,7 @@ class MainActivity : Activity() {
         sendButton = actionButton("Send") { submit() }.apply { textSize = 13f }
         inputRow.addView(sendButton, LinearLayout.LayoutParams(dp(60), dp(44)))
         composerPanel.addView(inputRow)
-        composerPanel.addView(label("Local speech • Review words before sending", 10f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        composerPanel.addView(label("Automatic routing • Review public requests", 10f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         root.addView(composerPanel, LinearLayout.LayoutParams(-1, -2))
         val bottom = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -636,7 +613,7 @@ class MainActivity : Activity() {
             val button = secondaryButton("$icon\n$name") {
                 when (key) {
                     "search" -> openSearchPage()
-                    "chat" -> { if (onlineMode) switchToPrivate(); navigateAssistant("chat") }
+                    "chat", "home" -> { if (onlineMode) switchToPrivate(); navigateAssistant(key) }
                     else -> navigateAssistant(key)
                 }
             }.apply { textSize = 11f; maxLines = 2; contentDescription = name; setPadding(0, 0, 0, 0) }
@@ -730,8 +707,12 @@ class MainActivity : Activity() {
     }
 
     private fun openSearchPage() {
-        if (onlineMode && !PrivacyPolicy.networkLocked(this)) navigateAssistant("search")
-        else enableOnlineMode()
+        if (!unlocked || !resumed || !versionApproved) return
+        onlineMode = true
+        onlineStatus.text = "FELRIA • Research"
+        field.hint = "Ask FELRIA..."
+        sendButton.text = "Send"
+        navigateAssistant("search")
     }
 
     private fun showReplyPage() {
@@ -748,9 +729,6 @@ class MainActivity : Activity() {
         settingsVoiceToggle.text = voiceText
         captureToggle.text = if (screenshotsAllowed()) "Screenshots: Allowed" else "Screenshots: Blocked"
         neuralInfo.text = if (NeuralVoiceModel.installed(this)) "Neural model installed" else "Install neural voice"
-        modeInfo.text = if (onlineMode) "Online search • Only approved public questions" else "Private mode • Local conversation"
-        privateModeButton.setTextColor(if (!onlineMode) cyan else Color.WHITE)
-        onlineModeButton.setTextColor(if (onlineMode) cyan else Color.WHITE)
         try { volumeSlider.progress = getSystemService(AudioManager::class.java).getStreamVolume(AudioManager.STREAM_MUSIC) } catch (_: RuntimeException) {}
     }
 
@@ -896,68 +874,10 @@ class MainActivity : Activity() {
         if (!unlocked || !resumed || !versionApproved) return
         onlineMode = false
         field.text.clear()
-        onlineStatus.text = "Private assistant"
+        onlineStatus.text = "Personal assistant"
         field.hint = "Ask FELRIA..."
         sendButton.text = "Send"
         if (currentPage == "search") navigateAssistant("chat") else refreshDashboard()
-    }
-
-    private fun enableOnlineMode() {
-        if (!unlocked || !resumed || !versionApproved) return
-        if (onlineMode && !PrivacyPolicy.networkLocked(this)) { navigateAssistant("search"); return }
-        val provider = if (searchCredential.configured()) "Brave Search, Wikipedia and Open-Meteo" else "Wikipedia and Open-Meteo"
-        present(AlertDialog.Builder(this)
-            .setTitle("Online search")
-            .setMessage("In this mode, only the public question you submit to Search is sent to $provider. Never enter private details. No conversation history, memory or recordings are sent. You can switch back to Private assistant at any time." +
-                if (PrivacyPolicy.networkLocked(this)) "\n\nContinue to allow public network requests again." else "")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Start online search") { _, _ ->
-                if (!unlocked || !resumed || !versionApproved) return@setPositiveButton
-                try {
-                    PrivacyPolicy.setNetworkLocked(this, false)
-                    onlineMode = true
-                    field.text.clear()
-                    onlineStatus.text = "Online search • " + if (searchCredential.configured()) "Web" else "References"
-                    field.hint = "Search the internet..."
-                    sendButton.text = "Search"
-                    clearAnswerDetails()
-                    transcript.text = ""
-                    transcript.visibility = View.GONE
-                    response.text = "What would you like to search for?"
-                    navigateAssistant("search")
-                } catch (_: Exception) { reply("Could not enable online search.") }
-            }.create())
-    }
-
-    private fun searchFromComposer(query: String) {
-        val l = TalkLanguage.detect(query)
-        val canonical = ConversationLanguage.canonical(query)
-        val city = ConversationLanguage.weatherCity(canonical)
-        if (ConversationLanguage.weather(canonical)) {
-            if (city == null) researchInput(ResearchKind.CITY, l)
-            else submitPublicQuery(ResearchRequest(ResearchKind.CITY, city, l))
-        } else {
-            val topic = when {
-                ConversationLanguage.webTopic(canonical) -> ConversationLanguage.webQuery(canonical)
-                ConversationLanguage.wikiTopic(canonical) -> ConversationLanguage.wikiQuery(canonical)
-                else -> query.trim()
-            }
-            val kind = when {
-                ConversationLanguage.wikiTopic(canonical) && !ConversationLanguage.webTopic(canonical) -> ResearchKind.WIKIPEDIA
-                searchCredential.configured() -> ResearchKind.BRAVE
-                else -> ResearchKind.WEB
-            }
-            if (kind == ResearchKind.WIKIPEDIA) askResearch(ResearchRequest(kind, topic, l))
-            else submitPublicQuery(ResearchRequest(kind, topic, l))
-        }
-    }
-
-    private fun submitPublicQuery(request: ResearchRequest) {
-        if (!unlocked || !resumed || !versionApproved) return
-        if (PrivacyPolicy.networkLocked(this)) { reply("Network Lockdown is on. Start Online search to allow public requests."); return }
-        if (!PublicQueryGuard.allowed(request.query)) { reply("I blocked that search. Enter a public topic of up to 180 characters, without passwords or personal identifiers."); return }
-        cancelWaitingResearch(false)
-        performResearch(request)
     }
 
     private fun submit() {
@@ -965,7 +885,7 @@ class MainActivity : Activity() {
         val command = field.text.toString().trim()
         if (unlocked && command.isNotEmpty()) {
             field.text.clear()
-            if (onlineMode) searchFromComposer(command) else execute(command)
+            execute(command)
         }
     }
 
@@ -978,8 +898,11 @@ class MainActivity : Activity() {
         response.text = "Ready for your next request."
         if (::answerScroll.isInitialized) answerScroll.scrollTo(0, 0)
         cancelResearch()
+        cancelIntelligence()
+        // New requests supersede an older queued internet question.
+        cancelWaitingResearch(false)
         replyLanguage = TalkLanguage.detect(raw)
-        val original = ConversationLanguage.canonical(raw)
+        val original = AutomaticRouter.command(ConversationLanguage.canonical(raw))
         val command = ConversationLanguage.resolve(original)
         val l = replyLanguage
         when {
@@ -1006,17 +929,10 @@ class MainActivity : Activity() {
                 "I'm sorry you're feeling that way. Would you like to tell me what's on your mind?",
                 "सुनकर दुख हुआ। क्या तुम बताना चाहोगे कि मन में क्या चल रहा है?",
                 "শুনে খারাপ লাগল। তুমি চাইলে আমাকে বলতে পারো তোমার মনে কী চলছে।"))
-            command in listOf("what time is it", "current time", "time now", "what is the time", "अभी कितने बजे हैं", "এখন কয়টা বাজে") ->
+            command in listOf("what time is it", "current time", "time now", "what is the time", "what is the current time", "what is the time now", "अभी कितने बजे हैं", "এখন কয়টা বাজে") ->
                 reply(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date()))
             command in listOf("what is the date", "today's date", "what day is it", "date today", "आज कौन सी तारीख है", "আজ কত তারিখ") ->
                 reply(DateFormat.getDateInstance(DateFormat.FULL).format(Date()))
-            ConversationLanguage.weather(original) -> {
-                val city = ConversationLanguage.weatherCity(original)
-                if (city == null) researchInput(ResearchKind.CITY, l)
-                else askResearch(ResearchRequest(ResearchKind.CITY, city, l))
-            }
-            ConversationLanguage.webTopic(original) -> askResearch(ResearchRequest(if (searchCredential.configured()) ResearchKind.BRAVE else ResearchKind.WEB, ConversationLanguage.webQuery(original), l))
-            ConversationLanguage.wikiTopic(original) -> askResearch(ResearchRequest(ResearchKind.WIKIPEDIA, ConversationLanguage.wikiQuery(original), l))
             command in listOf("open youtube", "launch youtube") -> {
                 val intent = packageManager.getLaunchIntentForPackage("com.google.android.youtube")
                     ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/"))
@@ -1042,35 +958,48 @@ class MainActivity : Activity() {
                 "Hi! I am FELRIA, your personal assistant. How can I help today?",
                 "नमस्ते! मैं FELRIA हूँ। आज मैं तुम्हारी क्या मदद कर सकती हूँ?",
                 "হ্যালো! আমি FELRIA। আজ তোমাকে কীভাবে সাহায্য করতে পারি?"))
+            command in listOf("how are you", "how are you doing", "how are you feeling") ->
+                reply("I'm here and ready to help, Master. How are you doing?")
+            command in listOf("good morning", "good evening", "good afternoon") ->
+                reply("Hello, Master! What would you like to do today?")
             command in listOf("thank you", "thanks", "thanks felria") -> {
                 reply(l.text("You're welcome! That was kind of you.", "कोई बात नहीं! बहुत प्यारा लगा।", "স্বাগতম! তোমার কথাটা খুব ভালো লাগল।"))
                 // The visualizer reacts to the reply audio itself.
             }
-            else -> reply(l.text("I don't understand that command yet. Try a greeting, weather, a Wikipedia lookup, or opening YouTube.",
-                "मैं अभी यह बात नहीं समझ पा रही हूँ। मौसम, विकिपीडिया या यूट्यूब के बारे में पूछकर देखो।",
-                "এই কথাটি এখনো বুঝতে পারছি না। আবহাওয়া, উইকিপিডিয়া বা ইউটিউব খুলতে বলতে পারো।"))
+            else -> routeQuestion(raw, original, l)
+        }
+    }
+
+    private fun routeQuestion(raw: String, canonical: String, language: TalkLanguage) {
+        when (AutomaticRouter.classify(canonical, onlineMode)) {
+            AutomaticRouter.Route.WEATHER -> {
+                val city = ConversationLanguage.weatherCity(canonical)
+                if (city == null) researchInput(ResearchKind.CITY, language)
+                else askResearch(ResearchRequest(ResearchKind.CITY, city, language))
+            }
+            AutomaticRouter.Route.REFERENCE ->
+                askResearch(ResearchRequest(ResearchKind.WIKIPEDIA, AutomaticRouter.referenceTopic(canonical), language))
+            AutomaticRouter.Route.WEB -> {
+                val topic = ConversationLanguage.webQuery(canonical)
+                if (searchCredential.configured()) {
+                    askResearch(ResearchRequest(ResearchKind.BRAVE, topic, language))
+                } else {
+                    reply("Master, I need a live web search connection for current information. I won't guess. You can open a public web search below.")
+                    if (PublicQueryGuard.allowed(topic)) addWebSearchChoice(ResearchRequest(ResearchKind.WEB, topic, language))
+                }
+            }
+            AutomaticRouter.Route.REASONING -> reviewAutomaticQuestion(raw, language)
+            AutomaticRouter.Route.DEVICE ->
+                reply("Master, I don't support that phone action yet. I won't pass a device command to an external service.")
+            AutomaticRouter.Route.PRIVATE ->
+                reply("I'm here, Master. That stays on your phone. I can handle supported local commands and memories; I don't have a complete private reasoning model yet.")
+            AutomaticRouter.Route.UNKNOWN ->
+                reply("I'm not sure what you mean, Master. Ask me a public question or try a supported phone command.")
         }
     }
 
     private fun showResearchTools() {
-        if (!unlocked || !resumed || !versionApproved) return
-        if (PrivacyPolicy.networkLocked(this)) { enableOnlineMode(); return }
-        val l = replyLanguage
-        present(AlertDialog.Builder(this)
-            .setTitle("Online research")
-            .setItems(arrayOf("Weather by city", "Wikipedia reference", if (searchCredential.configured()) "Search the web" else "Search related public references")) { _, i ->
-                if (unlocked && resumed && versionApproved) researchInput(
-                    listOf(ResearchKind.CITY, ResearchKind.WIKIPEDIA, if (searchCredential.configured()) ResearchKind.BRAVE else ResearchKind.WEB)[i], l)
-            }.setNegativeButton("Cancel", null).create())
-    }
-
-    private fun openWikipediaResearch() {
-        if (!unlocked || !resumed || !versionApproved) return
-        if (PrivacyPolicy.networkLocked(this)) {
-            reply("Network lockdown is on. Allow public requests in Privacy shield, then try Wikipedia research again.")
-            return
-        }
-        researchInput(ResearchKind.WIKIPEDIA, replyLanguage)
+        openSearchPage()
     }
 
     private fun researchInput(kind: ResearchKind, lang: TalkLanguage) {
@@ -1090,7 +1019,7 @@ class MainActivity : Activity() {
         present(AlertDialog.Builder(this)
             .setTitle(when (kind) {
                 ResearchKind.CITY -> lang.text("Which city?", "कौन-सा शहर?", "কোন শহর?")
-                ResearchKind.WIKIPEDIA -> "Research Wikipedia"
+                ResearchKind.WIKIPEDIA -> "What should I search?"
                 else -> lang.text("What should I search?", "मैं क्या खोजूँ?", "আমি কী খুঁজব?")
             })
             .setView(container)
@@ -1103,21 +1032,27 @@ class MainActivity : Activity() {
                     val use = if (detected == TalkLanguage.EN) lang else detected
                     val topic = if (kind == ResearchKind.WIKIPEDIA)
                         ConversationLanguage.wikiQuery(ConversationLanguage.canonical(query)) else query
-                    if (kind == ResearchKind.WIKIPEDIA) askResearch(ResearchRequest(kind, topic, use))
-                    else if (onlineMode) submitPublicQuery(ResearchRequest(kind, topic, use))
-                    else askResearch(ResearchRequest(kind, topic, use))
+                    askResearch(ResearchRequest(kind, topic, use))
                 }
             }.create())
     }
 
     private fun askResearch(request: ResearchRequest) {
-        if (!unlocked || !resumed || !versionApproved || request.query.isBlank() || request.query.length > 180) return
-        if (PrivacyPolicy.networkLocked(this)) { enableOnlineMode(); return }
+        if (!unlocked || !resumed || !versionApproved) return
+        if (request.query.isBlank() || request.query.length > 180) {
+            reply("Please use a public question of up to 180 characters.")
+            return
+        }
+        if (PrivacyPolicy.networkLocked(this)) {
+            reply("Network lockdown is on. Allow reviewed public requests in the Privacy shield first.")
+            return
+        }
         val provider = when (request.kind) {
             ResearchKind.CITY, ResearchKind.WEATHER -> "Open-Meteo"
             ResearchKind.WIKIPEDIA -> "Wikipedia"
             ResearchKind.WEB -> "Wikipedia (related references, not live general web results)"
             ResearchKind.BRAVE -> "Brave Search"
+            ResearchKind.INTELLIGENCE -> "Your configured external reasoning gateway"
         }
         val l = request.language
         // A separately reviewed public query, never a private transcript or conversation history.
@@ -1366,6 +1301,15 @@ class MainActivity : Activity() {
             reply("Privacy shield blocked this request. No query was sent.")
             return
         }
+        if (request.kind == ResearchKind.INTELLIGENCE) {
+            val config = intelligenceConfig.load()
+            if (config == null || config.origin != request.gatewayOrigin) {
+                reply("Your online connection changed. Please review a new question before sending.")
+                return
+            }
+            runIntelligence(config, request.query)
+            return
+        }
         val network = LiveResearch.network(this)
         if (network == null) { showInternetNeeded(request); return }
         val l = request.language
@@ -1385,6 +1329,7 @@ class MainActivity : Activity() {
                     ResearchKind.WIKIPEDIA -> LiveResearch.wiki(applicationContext, network, request)
                     ResearchKind.WEB -> LiveResearch.references(applicationContext, network, request, 4)
                     ResearchKind.BRAVE -> LiveResearch.web(applicationContext, network, request, requireNotNull(searchCredential.read()))
+                    ResearchKind.INTELLIGENCE -> error("Reasoning requests use the separate reviewed gateway")
                 }
                 runOnUiThread {
                     if (serial != researchSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) return@runOnUiThread
@@ -1404,6 +1349,7 @@ class MainActivity : Activity() {
                             @Suppress("UNCHECKED_CAST")
                             showWebResults((result as? List<WebResult>).orEmpty(), request)
                         }
+                        ResearchKind.INTELLIGENCE -> Unit
                     }
                 }
             } catch (_: Exception) {
@@ -1509,21 +1455,20 @@ class MainActivity : Activity() {
 
     private fun showIntelligence() {
         if (!unlocked || !resumed || !versionApproved) return
-        val items = arrayOf("Ask FELRIA online", "Research Wikipedia", "Configure gateway", "Check gateway connection", "Disconnect gateway")
+        val items = arrayOf("Configure gateway", "Check gateway connection", "Disconnect gateway")
         present(AlertDialog.Builder(this)
             .setTitle("Intelligence Core")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> chooseIntelligenceProvider()
-                    1 -> openWikipediaResearch()
-                    2 -> configureIntelligence()
-                    3 -> checkIntelligence()
-                    4 -> presentSensitive(AlertDialog.Builder(this)
+                    0 -> configureIntelligence()
+                    1 -> checkIntelligence()
+                    2 -> presentSensitive(AlertDialog.Builder(this)
                         .setTitle("Disconnect gateway?")
                         .setMessage("The gateway token will be erased on this phone. Revoke or rotate the gateway secret in Cloudflare if necessary.")
                         .setNegativeButton("Cancel", null)
                         .setPositiveButton("Disconnect") { _, _ ->
                             cancelIntelligence()
+                            cancelWaitingResearch(false)
                             try { intelligenceConfig.clear(); reply("AI gateway disconnected. Private mode still works.") }
                             catch (_: Exception) { reply("The gateway could not be fully removed.") }
                         }.create())
@@ -1578,6 +1523,7 @@ class MainActivity : Activity() {
             if (!IntelligenceConfigStore.validToken(raw)) { token.error = "Use 64 lowercase hexadecimal characters"; return@setOnClickListener }
             try {
                 intelligenceConfig.save(origin, raw)
+                cancelWaitingResearch(false)
                 token.text.clear()
                 dialog.dismiss()
                 showIntelligence()
@@ -1585,53 +1531,40 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun chooseIntelligenceProvider() {
+    private fun reviewAutomaticQuestion(raw: String, language: TalkLanguage) {
         if (!unlocked || !resumed || !versionApproved) return
         if (PrivacyPolicy.networkLocked(this)) {
-            reply("Network lockdown is on. Allow public network requests in Privacy shield before using online AI.")
+            reply("Network lockdown is on. Allow reviewed public requests in Privacy shield before asking online reasoning.")
             return
         }
-        val providers = IntelligenceProvider.values()
-        val options = listOf("Wikipedia research") + providers.map { it.label }
-        present(AlertDialog.Builder(this)
-            .setTitle("Ask FELRIA online")
-            .setItems(options.toTypedArray()) { _, which ->
-                if (which == 0) openWikipediaResearch()
-                else if (intelligenceConfig.load() == null) configureIntelligence()
-                else reviewIntelligenceQuestion(providers[which - 1])
-            }.setNegativeButton("Cancel", null).create())
-    }
-
-    private fun reviewIntelligenceQuestion(provider: IntelligenceProvider) {
-        val config = intelligenceConfig.load() ?: return
-        val box = vertical().apply { setPadding(dp(20), dp(4), dp(20), dp(8)) }
-        val input = ProtectedEditText(this).apply {
-            hint = "A standalone public question (180 characters)"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            minLines = 3
-            maxLines = 5
-            filters = arrayOf(InputFilter.LengthFilter(180))
-            protectPrivateInput(this)
+        val question = raw.trim()
+        if (!PublicQueryGuard.allowed(question) || question.any { it.isISOControl() }) {
+            reply("Master, I cannot share that question. Try a standalone public question of up to 180 characters, without private details.")
+            return
         }
-        box.addView(input)
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Ask FELRIA")
-            .setMessage("Route: " + provider.label + "\nGateway: " + config.origin +
-                "\n\nThis uses an external AI service configured by you (see the gateway setup guide for route mappings). Only the public question you type here is sent. No chat history, private memory, or audio. The gateway host and external service may retain data or charge your account. Never share secrets or personal details. For source-based public information, use Wikipedia research.")
-            .setView(box)
-            .setNegativeButton("Cancel") { _, _ -> input.text.clear() }
-            .setPositiveButton("Approve & send", null).create()
-        presentSensitive(dialog)
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val question = input.text.toString().trim()
-            if (!PublicQueryGuard.allowed(question) || question.any { it.isISOControl() }) {
-                input.error = "Use a public question without private information or line breaks."
-                return@setOnClickListener
+        val config = intelligenceConfig.load()
+        if (config == null) {
+            reply("Master, that needs online reasoning. Configure your Intelligence connection in Settings; factual reference questions still work without it.")
+            addAnswerCard("Intelligence connection", "Set up your own gateway once.", actionTitle = "Configure") { configureIntelligence() }
+            return
+        }
+        // Immutable preview: cancel/edit in the composer rather than silently changing the approved destination.
+        presentSensitive(AlertDialog.Builder(this)
+            .setTitle("Approve online question")
+            .setMessage("FELRIA selected external reasoning via " + config.origin +
+                ". One configured external service will receive only the public question below. It may retain data or charge your account. No private memory, chat history or audio is sent.\n\n" + question)
+            .setNegativeButton("Cancel") { _, _ ->
+                if (::field.isInitialized && unlocked && resumed) field.setText(question)
             }
-            input.text.clear()
-            dialog.dismiss()
-            runIntelligence(config, provider, question)
-        }
+            .setPositiveButton("Approve & send") { _, _ ->
+                if (!unlocked || !resumed || !versionApproved || PrivacyPolicy.networkLocked(this)) return@setPositiveButton
+                if (intelligenceConfig.load()?.origin != config.origin) {
+                    reply("Connection changed. Review the question again.")
+                    return@setPositiveButton
+                }
+                cancelWaitingResearch(false)
+                performResearch(ResearchRequest(ResearchKind.INTELLIGENCE, question, language, gatewayOrigin = config.origin))
+            }.create())
     }
 
     private fun checkIntelligence() {
@@ -1641,7 +1574,7 @@ class MainActivity : Activity() {
         present(AlertDialog.Builder(this).setTitle("Check gateway")
             .setMessage("Contact " + config.origin + " to verify the gateway token and which providers have keys configured. No questions or provider calls are made.")
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Check connection") { _, _ -> runIntelligence(config, null, null) }.create())
+            .setPositiveButton("Check connection") { _, _ -> runIntelligence(config, null) }.create())
     }
 
     private fun cancelIntelligence() {
@@ -1654,14 +1587,13 @@ class MainActivity : Activity() {
         if (::voiceCore.isInitialized && resumed) clearHologramSpeech()
     }
 
-    private fun runIntelligence(config: IntelligenceConfigStore.Config, provider: IntelligenceProvider?, question: String?) {
+    private fun runIntelligence(config: IntelligenceConfigStore.Config, question: String?) {
         if (!unlocked || !resumed || !versionApproved || PrivacyPolicy.networkLocked(this)) return
         val network = LiveResearch.network(this)
         if (network == null) {
-            present(AlertDialog.Builder(this).setTitle("Internet needed")
-                .setMessage("Master, turn on internet, then retry the approved request. No question has been sent.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Retry") { _, _ -> runIntelligence(config, provider, question) }.create())
+            if (question != null) showInternetNeeded(ResearchRequest(ResearchKind.INTELLIGENCE, question,
+                TalkLanguage.detect(question), gatewayOrigin = config.origin))
+            else reply("Master, turn on internet to check the Intelligence connection.")
             return
         }
         cancelIntelligence()
@@ -1674,15 +1606,15 @@ class MainActivity : Activity() {
         val client = IntelligenceClient(applicationContext, network, config)
         intelligenceClient = client
         voiceCore.preparing()
-        hologramStatus.text = if (provider == null) "CHECKING GATEWAY" else "THINKING"
-        val dialog = AlertDialog.Builder(this).setTitle(if (provider == null) "Checking gateway" else "FELRIA is thinking")
+        hologramStatus.text = if (question == null) "CHECKING GATEWAY" else "THINKING"
+        val dialog = AlertDialog.Builder(this).setTitle(if (question == null) "Checking gateway" else "FELRIA is thinking")
             .setMessage("Please wait. Cancel stops FELRIA waiting, but a request already received may still be processed or billed.")
             .setCancelable(false)
             .setNegativeButton("Cancel") { _, _ -> cancelIntelligence() }.create()
         intelligenceDialog = dialog
         present(dialog)
         Thread {
-            val result = try { client.request(provider, question) }
+            val result = try { if (question == null) client.request(null) else client.requestAutomatically(question) }
                 catch (_: Exception) { org.json.JSONObject().put("error", "Connection failed or timed out. Check the gateway and internet. No automatic retry was made.") }
             runOnUiThread {
                 if (serial != intelligenceSerial || !unlocked || !resumed || !versionApproved || PrivacyPolicy.networkLocked(this)) return@runOnUiThread
@@ -1696,11 +1628,13 @@ class MainActivity : Activity() {
                     val safe = listOf("Gateway authorization failed. Check the connection token.",
                         "Request limit reached. Check provider usage and billing.",
                         "This provider is not configured or is temporarily unavailable.",
+                        "No online reasoning route is configured. Configure your gateway.",
+                        "Unexpected gateway response.",
                         "The gateway rejected the request.",
                         "The provider could not answer. Check model access, API billing, and gateway settings.",
                         "Connection failed or timed out. Check the gateway and internet. No automatic retry was made.")
                     reply(if (error in safe) error else "Unexpected gateway response. Check your gateway.")
-                } else if (provider == null) {
+                } else if (question == null) {
                     val flags = result.optJSONObject("providers")
                     if (result.optInt("version") != 1 || flags == null) { reply("Unexpected gateway response."); return@runOnUiThread }
                     present(AlertDialog.Builder(this).setTitle("Gateway connected")
@@ -1710,7 +1644,8 @@ class MainActivity : Activity() {
                         .setPositiveButton("Close", null).create())
                 } else {
                     val answer = result.optString("answer", "").take(12000)
-                    if (result.optString("provider") != provider.id || result.optString("model") != provider.model || answer.isBlank()) {
+                    val provider = IntelligenceProvider.values().firstOrNull { it.id == result.optString("provider") }
+                    if (provider == null || result.optString("model") != provider.model || answer.isBlank()) {
                         reply("Unexpected gateway response. No answer displayed.")
                         return@runOnUiThread
                     }
@@ -1718,13 +1653,7 @@ class MainActivity : Activity() {
                     transcript.text = question
                     transcript.visibility = View.VISIBLE
                     reply(answer)
-                    addAnswerCard("FELRIA", provider.label, "External AI response · May be inaccurate · No live search",
-                        "Research on Wikipedia") {
-                        if (unlocked && resumed && versionApproved && question != null)
-                            askResearch(ResearchRequest(ResearchKind.WIKIPEDIA,
-                                ConversationLanguage.wikiQuery(ConversationLanguage.canonical(question)),
-                                TalkLanguage.detect(question)))
-                    }
+                    addAnswerCard("FELRIA", "", "External AI response · May be inaccurate · No live search")
                 }
             }
         }.start()
@@ -1777,7 +1706,7 @@ class MainActivity : Activity() {
 
     private fun addWebSearchChoice(request: ResearchRequest) {
         addAnswerCard("Need newer or wider results?", "A general web search opens your browser. Only the separately approved public query will be sent.",
-            actionTitle = "Search the web") {
+            actionTitle = "Open web results") {
             if (!unlocked || !resumed || !versionApproved || PrivacyPolicy.networkLocked(this)) {
                 reply("Network Lockdown is active. Web search is disabled.")
             } else {

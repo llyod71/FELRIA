@@ -19,9 +19,9 @@ internal data class WeatherResult(val place: ResearchPlace, val time: String, va
 internal data class ReferenceResult(val title: String, val extract: String, val source: String)
 
 internal data class WebResult(val title: String, val description: String, val url: String, val host: String)
-internal enum class ResearchKind { WIKIPEDIA, WEB, CITY, WEATHER, BRAVE }
+internal enum class ResearchKind { WIKIPEDIA, WEB, CITY, WEATHER, BRAVE, INTELLIGENCE }
 internal data class ResearchRequest(val kind: ResearchKind, val query: String, val language: TalkLanguage,
-    val place: ResearchPlace? = null)
+    val place: ResearchPlace? = null, val gatewayOrigin: String? = null)
 
 /** Bounded, fixed-provider, foreground research. No user profile, memories or command execution. */
 internal object LiveResearch {
