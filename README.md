@@ -192,3 +192,16 @@ public question (180 characters maximum); it does not send conversation history
 or use external models for voice, device commands or retraining. The gateway
 runs without persistent storage and must be deployed and configured before use.
 No live API calls are part of the preview or automated adapter tests.
+
+## 0.18.1 — FELRIA branding and Wikipedia research
+Home, chat, connection dialogs and answer cards use FELRIA's branding instead
+of provider model names. The three online routes are labeled Online Core 1,
+2 and 3 (in the same order as the provider mappings in the gateway setup).
+External processing, possible costs and the gateway destination remain disclosed.
+Provider identifiers remain in the internal API protocol for compatibility.
+No gateway redeployment is required. Wikipedia research is directly available
+from Home, Search, Tools and the online question chooser, without an AI token.
+Explicit Wikipedia-type questions in Search use Wikipedia even if optional
+general web search is configured. Article extracts and their revision links
+remain visible and attributed; they are not independent fact checks. The
+same privacy review, network lockdown and pending-search internet flow apply.

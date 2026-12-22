@@ -463,11 +463,13 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
         val intelligence = glassPanel()
         addSectionHeading(intelligence, "Intelligence Core", "Manage ›") { showIntelligence() }
-        intelligence.addView(leftLabel("OpenAI · Google Gemini · Claude", 14f, Color.WHITE, true))
-        intelligence.addView(leftLabel("Optional online AI. Your private chat stays local.", 12f, muted),
+        intelligence.addView(leftLabel("Research & reasoning", 14f, Color.WHITE, true))
+        intelligence.addView(leftLabel("Ask public questions or look up public references. Private chat stays local.", 12f, muted),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
-        intelligence.addView(actionButton("Ask online AI") { chooseIntelligenceProvider() },
+        intelligence.addView(actionButton("Ask FELRIA online") { chooseIntelligenceProvider() },
             LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
+        intelligence.addView(secondaryButton("Research Wikipedia") { openWikipediaResearch() },
+            LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
         homePanel.addView(intelligence, panelParams())
         homePanel.addView(wake, panelParams())
         val neural = glassPanel()
@@ -529,13 +531,15 @@ class MainActivity : Activity() {
             dashboardTile("✦", "Tell a joke", "") { execute("Tell me a joke") })
         addTilePair(chatShortcuts, dashboardTile("◷", "Current time", "") { execute("What time is it?") },
             dashboardTile("♡", "Thank her", "") { execute("Thank you") })
-        chatShortcuts.addView(secondaryButton("Ask online AI") { chooseIntelligenceProvider() },
+        chatShortcuts.addView(secondaryButton("Ask FELRIA online") { chooseIntelligenceProvider() },
             LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
         conversationPanel.addView(chatShortcuts, panelParams())
         searchShortcuts = glassPanel()
         addSectionHeading(searchShortcuts, "Public research")
         addTilePair(searchShortcuts, dashboardTile("☼", "Weather", "Choose city") { researchInput(ResearchKind.CITY, TalkLanguage.EN) },
             dashboardTile("⌕", "Look up", "Search sources") { showResearchTools() })
+        searchShortcuts.addView(secondaryButton("Research Wikipedia") { openWikipediaResearch() },
+            LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
         searchShortcuts.addView(leftLabel("Only approved public questions are sent to search providers.", 12f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         conversationPanel.addView(searchShortcuts, panelParams())
         content.addView(conversationPanel)
@@ -543,7 +547,8 @@ class MainActivity : Activity() {
         toolsPanel = vertical()
         toolsPanel.addView(pageHeading("Tools", "Explore what FELRIA can help you with."))
         listOf(
-            dashboardTile("✦", "Intelligence Core", "Optional online AI providers") { showIntelligence() },
+            dashboardTile("✦", "Intelligence Core", "Research and reasoning") { showIntelligence() },
+            dashboardTile("⌕", "Wikipedia research", "Read public references") { openWikipediaResearch() },
             dashboardTile("⌕", "Online research", "Search public sources") { openSearchPage() },
             dashboardTile("◖", "Neural voice setup", "Local Kokoro voice") { showNeuralVoiceSetup() },
             dashboardTile("◌", "Offline speech models", "Speech recognition") { openOfflineSpeechLab() },
@@ -579,7 +584,7 @@ class MainActivity : Activity() {
         settingsPanel.addView(switches, panelParams())
         listOf(
             dashboardTile("◖", "Android fallback voice", "Choose an installed offline voice") { showVoiceOptions() },
-            dashboardTile("✦", "AI gateway", "Configure or disconnect online AI") { showIntelligence() },
+            dashboardTile("✦", "Intelligence connection", "Manage external reasoning access") { showIntelligence() },
             dashboardTile("⌕", "Search provider", "Public references or optional Brave Search") { showWebSearchProvider() },
             dashboardTile("✦", "Automatic learning", "Manage public knowledge collection") { showFeatureAuthorization() },
             dashboardTile("◇", "Security check", "Android device security settings") { securityCheck() },
@@ -937,8 +942,13 @@ class MainActivity : Activity() {
                 ConversationLanguage.wikiTopic(canonical) -> ConversationLanguage.wikiQuery(canonical)
                 else -> query.trim()
             }
-            val kind = if (searchCredential.configured()) ResearchKind.BRAVE else ResearchKind.WEB
-            submitPublicQuery(ResearchRequest(kind, topic, l))
+            val kind = when {
+                ConversationLanguage.wikiTopic(canonical) && !ConversationLanguage.webTopic(canonical) -> ResearchKind.WIKIPEDIA
+                searchCredential.configured() -> ResearchKind.BRAVE
+                else -> ResearchKind.WEB
+            }
+            if (kind == ResearchKind.WIKIPEDIA) askResearch(ResearchRequest(kind, topic, l))
+            else submitPublicQuery(ResearchRequest(kind, topic, l))
         }
     }
 
@@ -1054,6 +1064,15 @@ class MainActivity : Activity() {
             }.setNegativeButton("Cancel", null).create())
     }
 
+    private fun openWikipediaResearch() {
+        if (!unlocked || !resumed || !versionApproved) return
+        if (PrivacyPolicy.networkLocked(this)) {
+            reply("Network lockdown is on. Allow public requests in Privacy shield, then try Wikipedia research again.")
+            return
+        }
+        researchInput(ResearchKind.WIKIPEDIA, replyLanguage)
+    }
+
     private fun researchInput(kind: ResearchKind, lang: TalkLanguage) {
         if (!unlocked || !resumed || !versionApproved) return
         val input = ProtectedEditText(this).apply {
@@ -1069,7 +1088,11 @@ class MainActivity : Activity() {
             addView(input, LinearLayout.LayoutParams(-1, -2))
         }
         present(AlertDialog.Builder(this)
-            .setTitle(if (kind == ResearchKind.CITY) lang.text("Which city?", "कौन-सा शहर?", "কোন শহর?") else lang.text("What should I search?", "मैं क्या खोजूँ?", "আমি কী খুঁজব?"))
+            .setTitle(when (kind) {
+                ResearchKind.CITY -> lang.text("Which city?", "कौन-सा शहर?", "কোন শহর?")
+                ResearchKind.WIKIPEDIA -> "Research Wikipedia"
+                else -> lang.text("What should I search?", "मैं क्या खोजूँ?", "আমি কী খুঁজব?")
+            })
             .setView(container)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Continue") { _, _ ->
@@ -1078,7 +1101,11 @@ class MainActivity : Activity() {
                 if (query.isNotBlank() && unlocked && resumed && versionApproved) {
                     val detected = TalkLanguage.detect(query)
                     val use = if (detected == TalkLanguage.EN) lang else detected
-                    if (onlineMode) submitPublicQuery(ResearchRequest(kind, query, use)) else askResearch(ResearchRequest(kind, query, use))
+                    val topic = if (kind == ResearchKind.WIKIPEDIA)
+                        ConversationLanguage.wikiQuery(ConversationLanguage.canonical(query)) else query
+                    if (kind == ResearchKind.WIKIPEDIA) askResearch(ResearchRequest(kind, topic, use))
+                    else if (onlineMode) submitPublicQuery(ResearchRequest(kind, topic, use))
+                    else askResearch(ResearchRequest(kind, topic, use))
                 }
             }.create())
     }
@@ -1482,15 +1509,16 @@ class MainActivity : Activity() {
 
     private fun showIntelligence() {
         if (!unlocked || !resumed || !versionApproved) return
-        val items = arrayOf("Ask online AI", "Configure gateway", "Check gateway connection", "Disconnect gateway")
+        val items = arrayOf("Ask FELRIA online", "Research Wikipedia", "Configure gateway", "Check gateway connection", "Disconnect gateway")
         present(AlertDialog.Builder(this)
             .setTitle("Intelligence Core")
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> chooseIntelligenceProvider()
-                    1 -> configureIntelligence()
-                    2 -> checkIntelligence()
-                    3 -> presentSensitive(AlertDialog.Builder(this)
+                    1 -> openWikipediaResearch()
+                    2 -> configureIntelligence()
+                    3 -> checkIntelligence()
+                    4 -> presentSensitive(AlertDialog.Builder(this)
                         .setTitle("Disconnect gateway?")
                         .setMessage("The gateway token will be erased on this phone. Revoke or rotate the gateway secret in Cloudflare if necessary.")
                         .setNegativeButton("Cancel", null)
@@ -1563,12 +1591,14 @@ class MainActivity : Activity() {
             reply("Network lockdown is on. Allow public network requests in Privacy shield before using online AI.")
             return
         }
-        if (intelligenceConfig.load() == null) { configureIntelligence(); return }
         val providers = IntelligenceProvider.values()
+        val options = listOf("Wikipedia research") + providers.map { it.label }
         present(AlertDialog.Builder(this)
-            .setTitle("Ask online AI")
-            .setItems(providers.map { it.label + " · " + it.model }.toTypedArray()) { _, which ->
-                reviewIntelligenceQuestion(providers[which])
+            .setTitle("Ask FELRIA online")
+            .setItems(options.toTypedArray()) { _, which ->
+                if (which == 0) openWikipediaResearch()
+                else if (intelligenceConfig.load() == null) configureIntelligence()
+                else reviewIntelligenceQuestion(providers[which - 1])
             }.setNegativeButton("Cancel", null).create())
     }
 
@@ -1585,9 +1615,9 @@ class MainActivity : Activity() {
         }
         box.addView(input)
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Ask " + provider.label)
-            .setMessage("Model: " + provider.model + "\nGateway: " + config.origin +
-                "\n\nOnly the public question you type here is sent. No chat history, private memory, or audio. The gateway host and provider process this question and may retain data or charge your account. Never share secrets or personal details. This model is not connected to live search.")
+            .setTitle("Ask FELRIA")
+            .setMessage("Route: " + provider.label + "\nGateway: " + config.origin +
+                "\n\nThis uses an external AI service configured by you (see the gateway setup guide for route mappings). Only the public question you type here is sent. No chat history, private memory, or audio. The gateway host and external service may retain data or charge your account. Never share secrets or personal details. For source-based public information, use Wikipedia research.")
             .setView(box)
             .setNegativeButton("Cancel") { _, _ -> input.text.clear() }
             .setPositiveButton("Approve & send", null).create()
@@ -1644,8 +1674,8 @@ class MainActivity : Activity() {
         val client = IntelligenceClient(applicationContext, network, config)
         intelligenceClient = client
         voiceCore.preparing()
-        hologramStatus.text = if (provider == null) "CHECKING GATEWAY" else "ASKING " + provider.label.uppercase(Locale.ROOT)
-        val dialog = AlertDialog.Builder(this).setTitle(if (provider == null) "Checking gateway" else "Asking " + provider.label)
+        hologramStatus.text = if (provider == null) "CHECKING GATEWAY" else "THINKING"
+        val dialog = AlertDialog.Builder(this).setTitle(if (provider == null) "Checking gateway" else "FELRIA is thinking")
             .setMessage("Please wait. Cancel stops FELRIA waiting, but a request already received may still be processed or billed.")
             .setCancelable(false)
             .setNegativeButton("Cancel") { _, _ -> cancelIntelligence() }.create()
@@ -1688,7 +1718,13 @@ class MainActivity : Activity() {
                     transcript.text = question
                     transcript.visibility = View.VISIBLE
                     reply(answer)
-                    addAnswerCard(provider.label, provider.model, "Online AI · May be inaccurate · No live search")
+                    addAnswerCard("FELRIA", provider.label, "External AI response · May be inaccurate · No live search",
+                        "Research on Wikipedia") {
+                        if (unlocked && resumed && versionApproved && question != null)
+                            askResearch(ResearchRequest(ResearchKind.WIKIPEDIA,
+                                ConversationLanguage.wikiQuery(ConversationLanguage.canonical(question)),
+                                TalkLanguage.detect(question)))
+                    }
                 }
             }
         }.start()

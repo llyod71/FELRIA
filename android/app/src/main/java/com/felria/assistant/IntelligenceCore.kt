@@ -18,9 +18,9 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.HttpsURLConnection
 
 internal enum class IntelligenceProvider(val id: String, val label: String, val model: String) {
-    OPENAI("openai", "OpenAI", "gpt-6-luna"),
-    GEMINI("gemini", "Google Gemini", "gemini-helium"),
-    CLAUDE("claude", "Anthropic Claude", "claude-haiku-5-5")
+    OPENAI("openai", "Online Core 1", "gpt-6-luna"),
+    GEMINI("gemini", "Online Core 2", "gemini-helium"),
+    CLAUDE("claude", "Online Core 3", "claude-haiku-5-5")
 }
 
 internal class IntelligenceConfigStore(context: Context) {
