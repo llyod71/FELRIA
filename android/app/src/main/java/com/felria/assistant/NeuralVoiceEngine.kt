@@ -54,9 +54,12 @@ internal class NeuralVoiceEngine(private val context: Context) {
                 check(NeuralVoiceModel.installed(app))
                 val tts = engine ?: openEngine().also { engine = it }
                 if (epoch.get() != id || closed) return@execute
-                val audio = tts.generateWithCallback(text, sid = 2, speed = 1.02f) {
-                    if (epoch.get() != id || closed) 0 else 1
-                }
+                // Avoid the JNI callback ABI: CodeAssist's synthetic Kotlin lambda
+                // lacks the typed invoke(float[]) bridge looked up by Sherpa 1.12.34.
+                // A missing JNI method caused ART to abort rather than throw a recoverable error.
+                // We already play only complete PCM; callback-free generation preserves that
+                // behavior. Cancellation invalidates the epoch; stale audio is wiped below.
+                val audio = tts.generate(text, sid = 2, speed = 1.02f)
                 try {
                     if (epoch.get() != id || closed) return@execute
                     prepare(audio.samples, audio.sampleRate)
@@ -177,3 +180,4 @@ internal class NeuralVoiceEngine(private val context: Context) {
         try { tts?.release() } catch (_: Exception) {} catch (_: LinkageError) {}
     }
 }
+
