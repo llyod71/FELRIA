@@ -183,3 +183,12 @@ initial computation without removing displayed text. Native inference might
 not stop instantly; stale results are discarded, never played. Device testing
 is required for recognition, audio playback, synthesis speed and battery impact.
 No extra permissions, dependencies or background microphone added.
+
+## 0.18.0 — Intelligence Core
+Optional owner-operated online reasoning via OpenAI, Google Gemini and Claude.
+The existing offline assistant remains separate. See [gateway setup](gateway/README.md)
+for deployment and provider secrets. The app submits a standalone reviewed
+public question (180 characters maximum); it does not send conversation history
+or use external models for voice, device commands or retraining. The gateway
+runs without persistent storage and must be deployed and configured before use.
+No live API calls are part of the preview or automated adapter tests.

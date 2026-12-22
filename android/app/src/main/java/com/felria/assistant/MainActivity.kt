@@ -110,6 +110,10 @@ class MainActivity : Activity() {
     private lateinit var onlineStatus: TextView
     private lateinit var sendButton: Button
     private val searchCredential by lazy { WebSearchCredentialStore(this) }
+    private val intelligenceConfig by lazy { IntelligenceConfigStore(this) }
+    private var intelligenceClient: IntelligenceClient? = null
+    private var intelligenceSerial = 0L
+    private var intelligenceDialog: AlertDialog? = null
     private var importChoice: SpeechModelSpec? = null
     private var pendingImport: Pair<SpeechModelSpec, Uri>? = null
     private val appVersion by lazy { packageManager.getPackageInfo(packageName, 0).longVersionCode }
@@ -236,6 +240,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         resumed = false
+        cancelIntelligence()
         cancelWakeSession()
         pendingSuccessAt = null
         pendingAfterAuth = null
@@ -263,6 +268,7 @@ class MainActivity : Activity() {
     }
 
     private fun lockInterface() {
+        cancelIntelligence()
         cancelWakeSession()
         unlocked = false
         versionApproved = false
@@ -455,6 +461,14 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
         wake.addView(actionButton("Start wake listener") { showWakeSetup(direct = true) },
             LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
+        val intelligence = glassPanel()
+        addSectionHeading(intelligence, "Intelligence Core", "Manage ›") { showIntelligence() }
+        intelligence.addView(leftLabel("OpenAI · Google Gemini · Claude", 14f, Color.WHITE, true))
+        intelligence.addView(leftLabel("Optional online AI. Your private chat stays local.", 12f, muted),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+        intelligence.addView(actionButton("Ask online AI") { chooseIntelligenceProvider() },
+            LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
+        homePanel.addView(intelligence, panelParams())
         homePanel.addView(wake, panelParams())
         val neural = glassPanel()
         addSectionHeading(neural, "Neural voice", "Setup ›") { showNeuralVoiceSetup() }
@@ -515,6 +529,8 @@ class MainActivity : Activity() {
             dashboardTile("✦", "Tell a joke", "") { execute("Tell me a joke") })
         addTilePair(chatShortcuts, dashboardTile("◷", "Current time", "") { execute("What time is it?") },
             dashboardTile("♡", "Thank her", "") { execute("Thank you") })
+        chatShortcuts.addView(secondaryButton("Ask online AI") { chooseIntelligenceProvider() },
+            LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
         conversationPanel.addView(chatShortcuts, panelParams())
         searchShortcuts = glassPanel()
         addSectionHeading(searchShortcuts, "Public research")
@@ -527,6 +543,7 @@ class MainActivity : Activity() {
         toolsPanel = vertical()
         toolsPanel.addView(pageHeading("Tools", "Explore what FELRIA can help you with."))
         listOf(
+            dashboardTile("✦", "Intelligence Core", "Optional online AI providers") { showIntelligence() },
             dashboardTile("⌕", "Online research", "Search public sources") { openSearchPage() },
             dashboardTile("◖", "Neural voice setup", "Local Kokoro voice") { showNeuralVoiceSetup() },
             dashboardTile("◌", "Offline speech models", "Speech recognition") { openOfflineSpeechLab() },
@@ -562,6 +579,7 @@ class MainActivity : Activity() {
         settingsPanel.addView(switches, panelParams())
         listOf(
             dashboardTile("◖", "Android fallback voice", "Choose an installed offline voice") { showVoiceOptions() },
+            dashboardTile("✦", "AI gateway", "Configure or disconnect online AI") { showIntelligence() },
             dashboardTile("⌕", "Search provider", "Public references or optional Brave Search") { showWebSearchProvider() },
             dashboardTile("✦", "Automatic learning", "Manage public knowledge collection") { showFeatureAuthorization() },
             dashboardTile("◇", "Security check", "Android device security settings") { securityCheck() },
@@ -741,6 +759,7 @@ class MainActivity : Activity() {
 
     private fun clearConversation() {
         if (!unlocked || !resumed) return
+        cancelIntelligence()
         cancelResearch()
         cancelWaitingResearch(false)
         stopSpeechPlayback()
@@ -1143,6 +1162,7 @@ class MainActivity : Activity() {
                 else {
                     try {
                         PrivacyPolicy.setNetworkLocked(this, true)
+                        cancelIntelligence()
                         switchToPrivate()
                         cancelWaitingResearch(false)
                         cancelResearch()
@@ -1458,6 +1478,220 @@ class MainActivity : Activity() {
             }
         }
         addWebSearchChoice(request)
+    }
+
+    private fun showIntelligence() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val items = arrayOf("Ask online AI", "Configure gateway", "Check gateway connection", "Disconnect gateway")
+        present(AlertDialog.Builder(this)
+            .setTitle("Intelligence Core")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> chooseIntelligenceProvider()
+                    1 -> configureIntelligence()
+                    2 -> checkIntelligence()
+                    3 -> presentSensitive(AlertDialog.Builder(this)
+                        .setTitle("Disconnect gateway?")
+                        .setMessage("The gateway token will be erased on this phone. Revoke or rotate the gateway secret in Cloudflare if necessary.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Disconnect") { _, _ ->
+                            cancelIntelligence()
+                            try { intelligenceConfig.clear(); reply("AI gateway disconnected. Private mode still works.") }
+                            catch (_: Exception) { reply("The gateway could not be fully removed.") }
+                        }.create())
+                }
+            }
+            .setNegativeButton("Close", null).create())
+    }
+
+    private fun configureIntelligence() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val box = vertical().apply { setPadding(dp(20), dp(4), dp(20), dp(8)) }
+        val endpoint = ProtectedEditText(this).apply {
+            hint = "https://your-worker.your-account.workers.dev"
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            filters = arrayOf(InputFilter.LengthFilter(240))
+            protectPrivateInput(this)
+        }
+        val token = ProtectedEditText(this).apply {
+            hint = "64-character gateway token"
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            transformationMethod = PasswordTransformationMethod.getInstance()
+            filters = arrayOf(InputFilter.LengthFilter(64))
+            protectPrivateInput(this)
+            // Allow normal paste via long press for this random gateway token.
+            isLongClickable = true
+            customSelectionActionModeCallback = null
+            customInsertionActionModeCallback = null
+        }
+        box.addView(endpoint)
+        box.addView(token)
+        val generate = secondaryButton("Generate connection token") {
+            val bytes = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+            val generated = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+            bytes.fill(0)
+            token.setText(generated)
+            token.transformationMethod = null
+            token.selectAll()
+        }
+        box.addView(generate)
+        val dialog = AlertDialog.Builder(this).setTitle("Configure AI gateway")
+            .setMessage("Set up your own Cloudflare Worker first. Generate a random token here and copy it into the Worker FELRIA_GATEWAY_TOKEN secret; use the same token here. Never enter provider API keys in this app. Saving does not make a network request.")
+            .setView(box).setNegativeButton("Cancel") { _, _ -> token.text.clear() }
+            .setPositiveButton("Save", null).create()
+        presentSensitive(dialog)
+        dialog.setOnCancelListener { token.text.clear() }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val raw = token.text.toString().trim()
+            val origin = IntelligenceConfigStore.origin(endpoint.text.toString())
+            if (origin == null) { endpoint.error = "Enter your exact HTTPS workers.dev origin"; return@setOnClickListener }
+            if (!IntelligenceConfigStore.validToken(raw)) { token.error = "Use 64 lowercase hexadecimal characters"; return@setOnClickListener }
+            try {
+                intelligenceConfig.save(origin, raw)
+                token.text.clear()
+                dialog.dismiss()
+                showIntelligence()
+            } catch (_: Exception) { token.error = "Could not securely save the connection" }
+        }
+    }
+
+    private fun chooseIntelligenceProvider() {
+        if (!unlocked || !resumed || !versionApproved) return
+        if (PrivacyPolicy.networkLocked(this)) {
+            reply("Network lockdown is on. Allow public network requests in Privacy shield before using online AI.")
+            return
+        }
+        if (intelligenceConfig.load() == null) { configureIntelligence(); return }
+        val providers = IntelligenceProvider.values()
+        present(AlertDialog.Builder(this)
+            .setTitle("Ask online AI")
+            .setItems(providers.map { it.label + " · " + it.model }.toTypedArray()) { _, which ->
+                reviewIntelligenceQuestion(providers[which])
+            }.setNegativeButton("Cancel", null).create())
+    }
+
+    private fun reviewIntelligenceQuestion(provider: IntelligenceProvider) {
+        val config = intelligenceConfig.load() ?: return
+        val box = vertical().apply { setPadding(dp(20), dp(4), dp(20), dp(8)) }
+        val input = ProtectedEditText(this).apply {
+            hint = "A standalone public question (180 characters)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 3
+            maxLines = 5
+            filters = arrayOf(InputFilter.LengthFilter(180))
+            protectPrivateInput(this)
+        }
+        box.addView(input)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Ask " + provider.label)
+            .setMessage("Model: " + provider.model + "\nGateway: " + config.origin +
+                "\n\nOnly the public question you type here is sent. No chat history, private memory, or audio. The gateway host and provider process this question and may retain data or charge your account. Never share secrets or personal details. This model is not connected to live search.")
+            .setView(box)
+            .setNegativeButton("Cancel") { _, _ -> input.text.clear() }
+            .setPositiveButton("Approve & send", null).create()
+        presentSensitive(dialog)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val question = input.text.toString().trim()
+            if (!PublicQueryGuard.allowed(question) || question.any { it.isISOControl() }) {
+                input.error = "Use a public question without private information or line breaks."
+                return@setOnClickListener
+            }
+            input.text.clear()
+            dialog.dismiss()
+            runIntelligence(config, provider, question)
+        }
+    }
+
+    private fun checkIntelligence() {
+        val config = intelligenceConfig.load()
+        if (config == null) { configureIntelligence(); return }
+        if (PrivacyPolicy.networkLocked(this)) { reply("Network lockdown is on."); return }
+        present(AlertDialog.Builder(this).setTitle("Check gateway")
+            .setMessage("Contact " + config.origin + " to verify the gateway token and which providers have keys configured. No questions or provider calls are made.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Check connection") { _, _ -> runIntelligence(config, null, null) }.create())
+    }
+
+    private fun cancelIntelligence() {
+        intelligenceSerial++
+        intelligenceClient?.cancel()
+        intelligenceClient = null
+        val dialog = intelligenceDialog
+        intelligenceDialog = null
+        dialog?.dismiss()
+        if (::voiceCore.isInitialized && resumed) clearHologramSpeech()
+    }
+
+    private fun runIntelligence(config: IntelligenceConfigStore.Config, provider: IntelligenceProvider?, question: String?) {
+        if (!unlocked || !resumed || !versionApproved || PrivacyPolicy.networkLocked(this)) return
+        val network = LiveResearch.network(this)
+        if (network == null) {
+            present(AlertDialog.Builder(this).setTitle("Internet needed")
+                .setMessage("Master, turn on internet, then retry the approved request. No question has been sent.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Retry") { _, _ -> runIntelligence(config, provider, question) }.create())
+            return
+        }
+        cancelIntelligence()
+        cancelResearch()
+        cancelWaitingResearch(false)
+        cancelWakeSession()
+        cancelOfflineSpeech()
+        stopSpeechPlayback()
+        val serial = ++intelligenceSerial
+        val client = IntelligenceClient(applicationContext, network, config)
+        intelligenceClient = client
+        voiceCore.preparing()
+        hologramStatus.text = if (provider == null) "CHECKING GATEWAY" else "ASKING " + provider.label.uppercase(Locale.ROOT)
+        val dialog = AlertDialog.Builder(this).setTitle(if (provider == null) "Checking gateway" else "Asking " + provider.label)
+            .setMessage("Please wait. Cancel stops FELRIA waiting, but a request already received may still be processed or billed.")
+            .setCancelable(false)
+            .setNegativeButton("Cancel") { _, _ -> cancelIntelligence() }.create()
+        intelligenceDialog = dialog
+        present(dialog)
+        Thread {
+            val result = try { client.request(provider, question) }
+                catch (_: Exception) { org.json.JSONObject().put("error", "Connection failed or timed out. Check the gateway and internet. No automatic retry was made.") }
+            runOnUiThread {
+                if (serial != intelligenceSerial || !unlocked || !resumed || !versionApproved || PrivacyPolicy.networkLocked(this)) return@runOnUiThread
+                intelligenceClient = null
+                intelligenceDialog = null
+                dialog.dismiss()
+                clearHologramSpeech()
+                if (result.has("error")) {
+                    // Never display raw response bodies or credentials from a remote server.
+                    val error = result.optString("error")
+                    val safe = listOf("Gateway authorization failed. Check the connection token.",
+                        "Request limit reached. Check provider usage and billing.",
+                        "This provider is not configured or is temporarily unavailable.",
+                        "The gateway rejected the request.",
+                        "The provider could not answer. Check model access, API billing, and gateway settings.",
+                        "Connection failed or timed out. Check the gateway and internet. No automatic retry was made.")
+                    reply(if (error in safe) error else "Unexpected gateway response. Check your gateway.")
+                } else if (provider == null) {
+                    val flags = result.optJSONObject("providers")
+                    if (result.optInt("version") != 1 || flags == null) { reply("Unexpected gateway response."); return@runOnUiThread }
+                    present(AlertDialog.Builder(this).setTitle("Gateway connected")
+                        .setMessage(IntelligenceProvider.values().joinToString("\n") {
+                            it.label + ": " + if (flags.optBoolean(it.id)) "key configured" else "not configured"
+                        } + "\n\nThis verifies the gateway only, not API access or billing.")
+                        .setPositiveButton("Close", null).create())
+                } else {
+                    val answer = result.optString("answer", "").take(12000)
+                    if (result.optString("provider") != provider.id || result.optString("model") != provider.model || answer.isBlank()) {
+                        reply("Unexpected gateway response. No answer displayed.")
+                        return@runOnUiThread
+                    }
+                    switchToPrivate()
+                    transcript.text = question
+                    transcript.visibility = View.VISIBLE
+                    reply(answer)
+                    addAnswerCard(provider.label, provider.model, "Online AI · May be inaccurate · No live search")
+                }
+            }
+        }.start()
     }
 
     private fun showWebSearchProvider() {
@@ -2792,6 +3026,7 @@ class MainActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        cancelIntelligence()
         modernBackHandler?.setEnabled(false)
         modernBackHandler = null
         cancelWakeSession()
