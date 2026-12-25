@@ -1,5 +1,6 @@
 package com.felria.assistant
 
+import com.felria.assistant.voice.MicrophoneLease
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioFormat
@@ -36,7 +37,10 @@ internal class ForegroundWakeListener(
             var result: String? = null
             var message = "Listening session ended. Tap Start to listen again."
             val samples = ShortArray(1600)
+            var held = false
             try {
+                check(MicrophoneLease.acquire(this))
+                held = true
                 OfflineSpeechEngine.withInstalledModel(context, spec) { model ->
                     check(!canceled.get())
                     val rate = 16000
@@ -110,6 +114,7 @@ internal class ForegroundWakeListener(
                 message = "Offline speech library is unavailable. Check the Vosk dependency."
             } finally {
                 samples.fill(0)
+                if (held) MicrophoneLease.release(this)
                 worker = null
                 if (!canceled.get()) onFinish(result, message)
             }

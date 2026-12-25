@@ -1,6 +1,10 @@
 package com.felria.assistant
 
 import android.app.Activity
+import com.felria.assistant.voice.LocalSpeechStream
+import com.felria.assistant.voice.MicrophoneLease
+import com.felria.assistant.voice.VoiceAudioFocus
+import com.felria.assistant.voice.WakeStandby
 import com.felria.assistant.system.AssistRoute
 import com.felria.assistant.system.AssistantLaunchRequest
 import com.felria.assistant.system.FelriaVoiceInteractionService
@@ -119,6 +123,36 @@ class MainActivity : Activity() {
     private val appVersion by lazy { packageManager.getPackageInfo(packageName, 0).longVersionCode }
     private var resumed = false
     private var pendingAssistantDestination: AssistantLaunchRequest.Destination? = null
+    private enum class VoiceTurn { IDLE, LISTENING, REVIEW, THINKING, SPEAKING, WAITING }
+    private var voiceTurn = VoiceTurn.IDLE
+    private var conversationEnabled = false
+    private var voiceTurnSerial = 0L
+    private var sessionDeadline = 0L
+    private var followupAt = 0L
+    private var turnCount = 0
+    private var replyReached = false
+    private var voiceContextQuestion: String? = null
+    private val voiceContext = ArrayDeque<Pair<String, String>>()
+    private var stream: LocalSpeechStream? = null
+    private lateinit var loopButton: Button
+    private lateinit var standbyButton: Button
+    private lateinit var standbyStatus: TextView
+    private lateinit var voiceLoopStatus: TextView
+    private val focus by lazy { VoiceAudioFocus(this) { endVoiceSession(true); stopSpeechPlayback() } }
+    private val voiceTicker = object : Runnable {
+        override fun run() {
+            if (!resumed || isDestroyed || isFinishing) return
+            refreshVoiceControls()
+            if (unlocked && versionApproved) {
+                if (WakeStandby.state == WakeStandby.State.DETECTED && activeDialog == null &&
+                    voiceTurn == VoiceTurn.IDLE &&
+                    !getSystemService(KeyguardManager::class.java).isDeviceLocked &&
+                    WakeStandby.consume(this@MainActivity, foreground = true)) openVoiceInput()
+                advanceVoiceSession()
+            }
+            window.decorView.postDelayed(this, if (voiceTurn == VoiceTurn.IDLE) 900L else 250L)
+        }
+    }
     private var firstPrompt = true
     private var pendingSuccessAt: Long? = null
     private var pendingAfterAuth: (() -> Unit)? = null
@@ -184,6 +218,9 @@ class MainActivity : Activity() {
                         ?: localVoices.firstOrNull { it.locale.language == "en" }
                     ttsReady = voice != null && engine.setVoice(voice) == TextToSpeech.SUCCESS
                     engine.setSpeechRate(0.94f)
+                    engine.setAudioAttributes(android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
                     engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
                             runOnUiThread {
@@ -198,6 +235,7 @@ class MainActivity : Activity() {
                             runOnUiThread {
                                 if (id != null && activeTtsId == id) {
                                     activeTtsId = null
+                                    focus.release()
                                     clearHologramSpeech()
                                 }
                             }
@@ -223,6 +261,7 @@ class MainActivity : Activity() {
         val destination = AssistantLaunchRequest.consume(intent) ?: return
         setIntent(Intent(this, MainActivity::class.java))
         ownerAccess.cancel()
+        endVoiceSession(true)
         pendingSuccessAt = null
         pendingAfterAuth = null
         pendingMicAction = null
@@ -243,6 +282,8 @@ class MainActivity : Activity() {
     override fun onPostResume() {
         super.onPostResume()
         resumed = true
+        window.decorView.removeCallbacks(voiceTicker)
+        window.decorView.post(voiceTicker)
         if (::voiceCore.isInitialized) voiceCore.setForeground(true)
         val success = pendingSuccessAt
         val action = pendingAfterAuth
@@ -265,6 +306,8 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         resumed = false
+        window.decorView.removeCallbacks(voiceTicker)
+        endVoiceSession(false)
         cancelIntelligence()
         cancelWakeSession()
         pendingSuccessAt = null
@@ -294,6 +337,7 @@ class MainActivity : Activity() {
     }
 
     private fun lockInterface() {
+        endVoiceSession(false)
         cancelIntelligence()
         cancelWakeSession()
         unlocked = false
@@ -398,9 +442,9 @@ class MainActivity : Activity() {
         val selected = FelriaVoiceInteractionService.isSelected(this)
         present(AlertDialog.Builder(this)
             .setTitle("What FELRIA can do")
-            .setMessage("Available in this build\n• Tap Mic for offline speech with an installed language model; review your transcript before sending.\n• Speak replies using installed local voices.\n• Ask for the time, a joke or supported phone actions, such as opening YouTube.\n• Ask a public question for research. Online questions need internet and your approval.\n• Explore private memory, privacy controls and the learning journal.\n\nSystem assistant: " +
+            .setMessage("Available in this build\n• Tap Mic for local streaming speech, automatic pause detection and transcript review.\n• Opt-in conversation mode follows up after a reply.\n• Enable Hey FELRIA standby while the app is visible; a wake outside the app opens a notification.\n• Speak replies using installed local voices.\n• Ask for the time, a joke or supported phone actions, such as opening YouTube.\n• Ask a public question for research. Online questions need internet and your approval.\n• Explore private memory, privacy controls and the learning journal.\n\nSystem assistant: " +
                 (if (selected) "Selected" else "Not selected") +
-                ". Android owner authentication is required before using the shortcuts. The upgrade word is only for manual upgrades.\n\nIn development\n• Background Hey FELRIA and automatic conversation listening.\n• Speaker verification and call controls.\n• Broader language and intelligence support.")
+                ". Android owner authentication is required before using the shortcuts. The upgrade word is only for manual upgrades.\n\nIn development\n• Speaker verification, dedicated low-power keyword model and call controls.\n• Broader language and intelligence support.")
             .setPositiveButton("Explore tools") { _, _ -> if (unlocked && resumed) navigateAssistant("tools") }
             .setNeutralButton("Assistant settings") { _, _ -> showSystemAssistantSettings() }
             .setNegativeButton("Close", null).create())
@@ -415,7 +459,7 @@ class MainActivity : Activity() {
             .setTitle("System assistant")
             .setMessage("Android assistant role: " + (if (roleAvailable) "Available" else "Not reported by this device") +
                 "\nFELRIA: " + (if (selected) "Selected" else "Not selected") +
-                "\n\nChoose FELRIA as your digital assistant in Default apps. Android and Samsung control which gesture or side button invokes it. The system panel opens without the upgrade word; private actions still require Android owner authentication.\n\nBackground wake-word support is not included in Phase 2.")
+                "\n\nChoose FELRIA as your digital assistant in Default apps. Android and Samsung control which gesture or side button invokes it. The system panel opens without the upgrade word; private actions still require Android owner authentication.\n\nOptional wake standby can run in the background after you enable it from Home. A wake returns to authenticated voice input.")
             .setPositiveButton("Open Android settings") { _, _ ->
                 if (unlocked && resumed) {
                     try { startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
@@ -538,6 +582,12 @@ class MainActivity : Activity() {
             contentDescription = "Voice sound energy"
         }
         heroPanel.addView(energyTrack, LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(9) })
+        voiceLoopStatus = label("Voice session ready", 12f, muted)
+        heroPanel.addView(voiceLoopStatus, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        loopButton = secondaryButton("Start conversation") {
+            if (voiceTurn != VoiceTurn.IDLE) endVoiceSession(true) else showConversationMode()
+        }
+        heroPanel.addView(loopButton, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(6) })
         voiceCore.onEnergyChanged = { energy -> energyTrack.progress = (energy * 100f).toInt().coerceIn(0, 100) }
         voiceCore.onVolumeChanged = { value -> if (!volumeSlider.isPressed) volumeSlider.progress = value.coerceIn(0, maximum) }
         content.addView(heroPanel, panelParams())
@@ -545,11 +595,14 @@ class MainActivity : Activity() {
         homePanel = vertical()
         val wake = glassPanel()
         addSectionHeading(wake, "Hey FELRIA", "Setup ›") { showWakeSetup() }
-        wake.addView(leftLabel("Offline wake phrase • Foreground only", 14f, Color.WHITE, true))
-        wake.addView(leftLabel("The required English model downloads automatically on first use. Review before sending.", 12f, muted),
+        standbyStatus = leftLabel("Standby off", 14f, Color.WHITE, true)
+        wake.addView(standbyStatus)
+        wake.addView(leftLabel("Local wake phrase • Optional background microphone. Stops on low battery or after two hours. Background activation uses a notification.", 12f, muted),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
-        wake.addView(actionButton("Start wake listener") { showWakeSetup(direct = true) },
-            LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
+        standbyButton = actionButton("Enable wake standby") {
+            if (WakeStandby.active()) { WakeStandby.stop(this); refreshVoiceControls() } else showBackgroundWake()
+        }
+        wake.addView(standbyButton, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
         val intelligence = glassPanel()
         addSectionHeading(intelligence, "Intelligence Core", "Manage ›") { showIntelligence() }
         intelligence.addView(leftLabel("Automatic routing", 14f, Color.WHITE, true))
@@ -625,7 +678,9 @@ class MainActivity : Activity() {
             dashboardTile("⌕", "Online research", "Search public sources") { openSearchPage() },
             dashboardTile("◖", "Neural voice setup", "Local Kokoro voice") { showNeuralVoiceSetup() },
             dashboardTile("◌", "Offline speech models", "Speech recognition") { openOfflineSpeechLab() },
-            dashboardTile("◉", "Hey FELRIA", "Offline foreground wake listener") { showWakeSetup() },
+            dashboardTile("◉", "Hey FELRIA", "Background wake standby") { showBackgroundWake() },
+            dashboardTile("◌", "Voice conversation", "Follow-up turns with review") { showConversationMode() },
+            dashboardTile("◎", "Calibrate wake phrase", "Foreground practice & alias") { showWakeSetup() },
             dashboardTile("◎", "Owner voice practice", "Local practice recordings") { openVoicePractice() },
             dashboardTile("✦", "Learning journal", "Public knowledge collection") { showLearningJournal() },
             dashboardTile("▤", "Private memory", "Encrypted local notes") { showMemory() },
@@ -774,6 +829,7 @@ class MainActivity : Activity() {
 
     private fun navigateAssistant(page: String) {
         if (!unlocked || !versionApproved || !::homePanel.isInitialized) return
+        if (page in listOf("tools", "settings") && voiceTurn != VoiceTurn.IDLE) endVoiceSession(true)
         currentPage = page
         val home = page == "home"
         modernBackHandler?.setEnabled(!home)
@@ -825,6 +881,7 @@ class MainActivity : Activity() {
         homeVoiceToggle.text = voiceText
         settingsVoiceToggle.text = voiceText
         captureToggle.text = if (screenshotsAllowed()) "Screenshots: Allowed" else "Screenshots: Blocked"
+        refreshVoiceControls()
         neuralInfo.text = if (NeuralVoiceModel.installed(this)) "Neural model installed" else "Install neural voice"
         try { volumeSlider.progress = getSystemService(AudioManager::class.java).getStreamVolume(AudioManager.STREAM_MUSIC) } catch (_: RuntimeException) {}
     }
@@ -979,6 +1036,7 @@ class MainActivity : Activity() {
 
     private fun submit() {
         if (!unlocked || !resumed || !versionApproved) return
+        if (voiceTurn != VoiceTurn.IDLE) endVoiceSession(true)
         val command = field.text.toString().trim()
         if (unlocked && command.isNotEmpty()) {
             field.text.clear()
@@ -988,6 +1046,7 @@ class MainActivity : Activity() {
 
     private fun execute(raw: String) {
         if (!unlocked || !resumed || !versionApproved) return
+        if (voiceTurn == VoiceTurn.LISTENING || voiceTurn == VoiceTurn.REVIEW || voiceTurn == VoiceTurn.WAITING) endVoiceSession(true)
         showReplyPage()
         transcript.text = raw
         transcript.visibility = View.VISIBLE
@@ -1003,6 +1062,10 @@ class MainActivity : Activity() {
         val command = ConversationLanguage.resolve(original)
         val l = replyLanguage
         when {
+            voiceTurn == VoiceTurn.THINKING && command in listOf("repeat that", "repeat your last answer", "say that again") ->
+                reply(voiceContext.lastOrNull()?.second ?: "There is no earlier reply in this voice session.")
+            voiceTurn == VoiceTurn.THINKING && command in listOf("what did i ask", "what was my last question") ->
+                reply(voiceContext.lastOrNull()?.first ?: "There is no earlier question in this voice session.")
             command.startsWith("remember ") -> {
                 // Only an explicit save command writes memory; do not echo the note in a notification.
                 val note = raw.replace(Regex("^\\s*(hey\\s+)?felria[\\s,!:.-]*", RegexOption.IGNORE_CASE), "")
@@ -1381,7 +1444,7 @@ class MainActivity : Activity() {
             .setMessage("Android Battery Saver: " + (if (saver) "On" else "Off") +
                 "\n\nAutomatic learning: charging, unmetered internet and sufficient battery only. Waiting for an online query uses system connectivity events, not polling." +
                 "\n\nAndroid assistant role: " + (if (assistantRole) "Available on this device" else "Unavailable") +
-                ". FELRIA: " + (if (FelriaVoiceInteractionService.isSelected(this)) "Selected" else "Not selected") + ". Experimental Hey FELRIA listening is available while the authenticated app is open, for up to three minutes. It uses local English speech recognition and stops on exit or lock. Dedicated low-power hotword hardware, background listening and owner voice verification are not implemented.")
+                ". FELRIA: " + (if (FelriaVoiceInteractionService.isSelected(this)) "Selected" else "Not selected") + ". Optional background wake standby uses a local English phrase grammar for up to two hours. It stops on low battery, Battery Saver (unless charging), permission loss or a detected wake. No boot restart or wake lock. Owner voice verification and dedicated low-power hotword hardware are not implemented.")
             .setPositiveButton("Close", null).create())
     }
 
@@ -2219,6 +2282,8 @@ class MainActivity : Activity() {
 
     private fun startWakeSession(model: SpeechModelSpec, calibrate: Boolean) {
         if (!unlocked || !resumed || !versionApproved) return
+        if (WakeStandby.active() || !MicrophoneLease.available()) { showMicBusy(); return }
+        endVoiceSession(true)
         if (!OfflineSpeechEngine.installed(this, model)) { showWakeSetup(); return }
         if (!ensureMicPermission { startWakeSession(model, calibrate) }) return
         cancelWakeSession()
@@ -2343,10 +2408,248 @@ class MainActivity : Activity() {
 
     private fun openVoiceInput() {
         if (!unlocked || !resumed || !versionApproved) return
+        // Explicit tap is also barge-in: stop speech, release output focus, then listen.
+        beginVoiceConversation(false)
+    }
+
+    private fun refreshVoiceControls() {
+        if (::standbyStatus.isInitialized) standbyStatus.text = WakeStandby.message
+        if (::standbyButton.isInitialized) standbyButton.text =
+            if (WakeStandby.active()) "Stop wake standby" else "Enable wake standby"
+        if (::voiceLoopStatus.isInitialized) voiceLoopStatus.text = when (voiceTurn) {
+            VoiceTurn.IDLE -> "Voice session ready"
+            VoiceTurn.LISTENING -> "Listening locally • automatic pause detection"
+            VoiceTurn.REVIEW -> "Microphone off • review your words"
+            VoiceTurn.THINKING -> "Processing your approved request"
+            VoiceTurn.SPEAKING -> "Replying • tap Mic to interrupt"
+            VoiceTurn.WAITING -> "Waiting for your next request"
+        }
+        if (::loopButton.isInitialized) loopButton.text =
+            if (voiceTurn == VoiceTurn.IDLE) "Start conversation" else "Stop voice session"
+    }
+
+    private fun showMicBusy() {
+        if (!unlocked || !resumed) return
+        present(AlertDialog.Builder(this).setTitle("Microphone in use")
+            .setMessage("Stop wake standby or the active voice session before starting another microphone task.")
+            .setPositiveButton("Stop microphone") { _, _ ->
+                WakeStandby.stop(this); endVoiceSession(true); cancelWakeSession(); cancelVoicePractice(); cancelOfflineSpeech()
+            }.setNegativeButton("Close", null).create())
+    }
+
+    private fun showBackgroundWake() {
+        if (!unlocked || !resumed || !versionApproved) return
+        if (WakeStandby.active()) {
+            present(AlertDialog.Builder(this).setTitle("Hey FELRIA")
+                .setMessage(WakeStandby.message + "\n\nWake standby only detects the phrase. It never unlocks the phone or executes a command.")
+                .setPositiveButton("Stop standby") { _, _ -> WakeStandby.stop(this); refreshVoiceControls() }
+                .setNegativeButton("Close", null).create())
+            return
+        }
+        present(AlertDialog.Builder(this).setTitle("Enable Hey FELRIA standby?")
+            .setMessage("The microphone will run locally in an Android foreground service with a visible Stop notification. No background recordings, transcripts or queries are saved or sent. A wake phrase is not speaker verification. While FELRIA is visible, wake opens reviewed voice input; in the background, tap the wake notification and verify your identity. Standby stops after one wake, two hours, or low battery. It does not restart at boot.")
+            .setNeutralButton("Calibrate") { _, _ -> showWakeSetup() }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Enable") { _, _ ->
+                if (unlocked && resumed && versionApproved) requireWakeModel()
+            }.create())
+    }
+
+    private fun requireWakeModel() {
+        val model = englishWakeModel()
+        if (model == null) {
+            val chosen = preferredEnglishModel()
+            beginSpeechModelInstall(chosen) { startBackgroundWake(chosen) }
+        } else startBackgroundWake(model)
+    }
+
+    private fun startBackgroundWake(model: SpeechModelSpec) {
+        if (!unlocked || !resumed || !versionApproved || WakeStandby.active()) return
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 704)
+            return
+        }
+        if (!ensureMicPermission { startBackgroundWake(model) }) return
+        if (!WakeStandby.powerAllowed(this)) {
+            android.widget.Toast.makeText(this, "Charge your phone or turn off Battery Saver to start standby.", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        endVoiceSession(true)
         stopSpeechPlayback()
+        cancelWakeSession()
+        cancelVoicePractice()
+        cancelOfflineSpeech()
+        if (!MicrophoneLease.available()) { showMicBusy(); return }
+        try {
+            WakeStandby.start(this, model, voicePrefs.getString("wake_alias_" + model.id, null))
+        } catch (_: Exception) {
+            android.widget.Toast.makeText(this, "Standby could not start. Enable notifications and microphone access, then try again.", android.widget.Toast.LENGTH_LONG).show()
+        }
+        refreshVoiceControls()
+    }
+
+    private fun showConversationMode() {
+        if (!unlocked || !resumed || !versionApproved) return
+        present(AlertDialog.Builder(this).setTitle("Voice conversation")
+            .setMessage("Have up to five voice turns over two minutes. FELRIA listens for a pause, shows your words for approval, replies, then listens again when it is safe. Public questions still require separate approval. Tap Stop or Mic to interrupt. Leaving the app stops the conversation.")
+            .setPositiveButton("Start") { _, _ -> beginVoiceConversation(true) }
+            .setNegativeButton("Cancel", null).create())
+    }
+
+    private fun beginVoiceConversation(continuous: Boolean) {
+        if (!unlocked || !resumed || !versionApproved) return
+        endVoiceSession(true)
+        stopSpeechPlayback()
+        cancelWakeSession()
+        cancelVoicePractice()
+        cancelOfflineSpeech()
+        cancelIntelligence()
+        cancelResearch()
+        WakeStandby.stop(this)
+        val request = ++voiceTurnSerial
+        val deadline = SystemClock.elapsedRealtime() + 5000L
+        fun prepare() {
+            if (request != voiceTurnSerial || !unlocked || !resumed || !versionApproved) return
+            if (WakeStandby.active() || !MicrophoneLease.available()) {
+                if (SystemClock.elapsedRealtime() < deadline) window.decorView.postDelayed({ prepare() }, 150L)
+                else showMicBusy()
+                return
+            }
+            val model = preferredInputModel()
+            if (!OfflineSpeechEngine.installed(this, model)) {
+                beginSpeechModelInstall(model) { beginVoiceConversation(continuous) }
+                return
+            }
+            if (!ensureMicPermission { beginVoiceConversation(continuous) }) return
+            conversationEnabled = continuous
+            sessionDeadline = SystemClock.elapsedRealtime() + 120000L
+            turnCount = 0
+            navigateAssistant("chat")
+            listenVoiceTurn()
+        }
+        window.decorView.post { prepare() }
+    }
+
+    private fun listenVoiceTurn() {
+        if (!unlocked || !resumed || !versionApproved || isFinishing || isDestroyed ||
+            getSystemService(KeyguardManager::class.java).isDeviceLocked ||
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            endVoiceSession(false); return
+        }
+        if (activeDialog != null || !MicrophoneLease.available()) { endVoiceSession(false); return }
         val model = preferredInputModel()
-        if (OfflineSpeechEngine.installed(this, model)) requestSpeechTest(model)
-        else beginSpeechModelInstall(model) { requestSpeechTest(model) }
+        if (!OfflineSpeechEngine.installed(this, model)) { endVoiceSession(false); return }
+        stopSpeechPlayback()
+        replyReached = false
+        voiceTurn = VoiceTurn.LISTENING
+        val serial = ++voiceTurnSerial
+        voiceCore.listening()
+        headerVoiceState.text = "● Listening"
+        hologramStatus.text = "LISTENING"
+        refreshVoiceControls()
+        stream = LocalSpeechStream(applicationContext, model, limitMs = 14000L,
+            keepRunning = { checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
+            onLevel = { energy -> runOnUiThread {
+                if (serial == voiceTurnSerial && unlocked && resumed && voiceTurn == VoiceTurn.LISTENING) voiceCore.inputLevel(energy)
+            } },
+            onComplete = { words, reason -> runOnUiThread {
+                if (serial != voiceTurnSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) return@runOnUiThread
+                stream = null
+                clearHologramSpeech()
+                if (words.isNullOrBlank()) {
+                    endVoiceSession(false)
+                    if (::voiceLoopStatus.isInitialized) voiceLoopStatus.text = reason
+                } else {
+                    voiceTurn = VoiceTurn.REVIEW
+                    refreshVoiceControls()
+                    val review = ProtectedEditText(this).apply {
+                        setText(words)
+                        setSelection(text.length)
+                        filters = arrayOf(InputFilter.LengthFilter(500))
+                        protectPrivateInput(this)
+                    }
+                    val content = vertical().apply {
+                        setPadding(dp(18), dp(10), dp(18), dp(5))
+                        addView(leftLabel("Offline transcript • Microphone released. Edit or send your words.", 13f, muted))
+                        addView(review, LinearLayout.LayoutParams(-1, -2))
+                    }
+                    present(AlertDialog.Builder(this).setTitle("Review your words")
+                        .setView(content).setCancelable(false)
+                        .setNegativeButton("Cancel") { _, _ -> review.text.clear(); endVoiceSession(false) }
+                        .setNeutralButton("Listen again") { _, _ -> review.text.clear(); window.decorView.post { listenVoiceTurn() } }
+                        .setPositiveButton("Send") { _, _ ->
+                            val text = review.text.toString().trim()
+                            review.text.clear()
+                            if (!unlocked || !resumed || !versionApproved || text.isBlank()) {
+                                endVoiceSession(false); return@setPositiveButton
+                            }
+                            voiceTurn = VoiceTurn.THINKING
+                            replyReached = false
+                            turnCount++
+                            voiceContextQuestion = text
+                            followupAt = 0L
+                            refreshVoiceControls()
+                            execute(text)
+                        }.create())
+                }
+            } })
+        stream?.start()
+    }
+
+    private fun advanceVoiceSession() {
+        if (voiceTurn == VoiceTurn.IDLE) return
+        if (getSystemService(KeyguardManager::class.java).isDeviceLocked ||
+            SystemClock.elapsedRealtime() >= sessionDeadline) {
+            endVoiceSession(true); return
+        }
+        if (voiceTurn == VoiceTurn.THINKING && !replyReached) {
+            // Keep review dialogs/network approval in charge; never capture over them.
+            if (activeDialog != null || intelligenceClient != null || researchThread != null ||
+                PendingResearchQueue.peek() != null) return
+            // Commands that open another panel have no spoken reply; end rather than restart mic.
+            if (followupAt == 0L) followupAt = SystemClock.elapsedRealtime() + 1500L
+            if (SystemClock.elapsedRealtime() >= followupAt) endVoiceSession(false)
+            return
+        }
+        if (!replyReached || voiceTurn !in setOf(VoiceTurn.THINKING, VoiceTurn.SPEAKING, VoiceTurn.WAITING)) return
+        if (activeTtsId != null || localVoice != null || neuralPending || neuralPlayback != null) {
+            voiceTurn = VoiceTurn.SPEAKING
+            followupAt = 0L
+            return
+        }
+        if (!conversationEnabled || turnCount >= 5 || !voiceRepliesEnabled() ||
+            activeDialog != null || PendingResearchQueue.peek() != null ||
+            (::resultDetails.isInitialized && resultDetails.childCount > 0)) {
+            endVoiceSession(false)
+            return
+        }
+        voiceTurn = VoiceTurn.WAITING
+        if (followupAt == 0L) followupAt = SystemClock.elapsedRealtime() + 700L
+        if (SystemClock.elapsedRealtime() >= followupAt) {
+            followupAt = 0L
+            listenVoiceTurn()
+        }
+    }
+
+    private fun endVoiceSession(stopOutput: Boolean) {
+        val wasActive = voiceTurn != VoiceTurn.IDLE || stream != null
+        voiceTurnSerial++
+        stream?.stop()
+        stream = null
+        conversationEnabled = false
+        replyReached = false
+        voiceContextQuestion = null
+        voiceContext.clear()
+        followupAt = 0L
+        voiceTurn = VoiceTurn.IDLE
+        if (wasActive && ::voiceCore.isInitialized) clearHologramSpeech()
+        if (wasActive && stopOutput) {
+            activeDialog?.dismiss()
+            cancelResearch()
+            cancelIntelligence()
+            stopSpeechPlayback()
+        }
+        refreshVoiceControls()
     }
 
     private fun openOfflineSpeechLab() {
@@ -2365,6 +2668,12 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 704) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED && unlocked && resumed && versionApproved)
+                window.decorView.post { if (unlocked && resumed) requireWakeModel() }
+            else android.widget.Toast.makeText(this, "Allow notifications, then enable wake standby again.", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
         if (requestCode != 703) return
         pendingMicGranted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
         if (!pendingMicGranted) {
@@ -2469,6 +2778,7 @@ class MainActivity : Activity() {
     }
 
     private fun beginSpeechModelInstall(model: SpeechModelSpec, afterInstalled: (() -> Unit)? = null) {
+        if (WakeStandby.active() || !MicrophoneLease.available()) { showMicBusy(); return }
         if (!unlocked || !resumed || !versionApproved) return
         if (OfflineSpeechEngine.installed(this, model)) { if (afterInstalled != null) afterInstalled() else showSpeechModel(model); return }
         if (PrivacyPolicy.networkLocked(this)) {
@@ -2548,6 +2858,8 @@ class MainActivity : Activity() {
 
     private fun requestSpeechTest(model: SpeechModelSpec) {
         if (!unlocked || !resumed || !versionApproved || !OfflineSpeechEngine.installed(this, model)) return
+        if (WakeStandby.active() || !MicrophoneLease.available()) { showMicBusy(); return }
+        endVoiceSession(true)
         if (!ensureMicPermission { requestSpeechTest(model) }) return
         recordOfflineTest(model)
     }
@@ -2708,6 +3020,8 @@ class MainActivity : Activity() {
     private fun recordVoicePractice(prompt: String) {
         if (!unlocked || !resumed || !versionApproved ||
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        if (WakeStandby.active() || !MicrophoneLease.available()) { showMicBusy(); return }
+        endVoiceSession(true)
         cancelVoicePractice()
         stopSpeechPlayback()
         val serial = ++captureSerial
@@ -2850,6 +3164,7 @@ class MainActivity : Activity() {
     }
 
     private fun stopSpeechPlayback() {
+        focus.release()
         neuralVoice.cancel()
         neuralSerial++
         neuralTimeout?.let { window.decorView.removeCallbacks(it) }
@@ -2874,6 +3189,7 @@ class MainActivity : Activity() {
         if (!unlocked || !resumed || !versionApproved || !voiceRepliesEnabled() ||
             !neuralVoice.ready() || TalkLanguage.detect(message) != TalkLanguage.EN ||
             SystemClock.elapsedRealtime() < neuralBackoffUntil) return false
+        if (WakeStandby.active()) WakeStandby.stop(this)
         // Keep first-stage inference bounded. The complete reply remains displayed.
         val speech = if (message.length <= 160) message else {
             val prefix = message.take(135)
@@ -2913,6 +3229,11 @@ class MainActivity : Activity() {
                 return@submit
             }
             try {
+                if (!focus.acquire()) {
+                    clip.release()
+                    clearHologramSpeech()
+                    return@submit
+                }
                 neuralPlayback = clip
                 clip.track.play()
                 if (::hologramStatus.isInitialized) hologramStatus.text = "SPEAKING • LOCAL"
@@ -2941,17 +3262,19 @@ class MainActivity : Activity() {
     // Play only pre-rendered, fixed public phrases bundled at build time.
     // No conversation or microphone data ever reaches a speech synthesis app here.
     private fun speakBundled(resource: String): Boolean {
+        if (WakeStandby.active()) WakeStandby.stop(this)
         if (!unlocked || !resumed || !versionApproved) return false
         return try {
             val id = resources.getIdentifier(resource, "raw", packageName)
             if (id == 0) return false
             val player = MediaPlayer.create(this, id) ?: return false
+            if (!focus.acquire()) { player.release(); return false }
             localVoice = player
             player.setOnCompletionListener {
-                if (localVoice === it) { localVoice = null; it.release(); clearHologramSpeech() }
+                if (localVoice === it) { localVoice = null; it.release(); focus.release(); clearHologramSpeech() }
             }
             player.setOnErrorListener { failed, _, _ ->
-                if (localVoice === failed) { localVoice = null; failed.release(); clearHologramSpeech() }
+                if (localVoice === failed) { localVoice = null; failed.release(); focus.release(); clearHologramSpeech() }
                 true
             }
             player.start()
@@ -2962,6 +3285,8 @@ class MainActivity : Activity() {
 
     private fun hearFelria() {
         if (wakeListener != null) return
+        if (WakeStandby.active()) WakeStandby.stop(this)
+        if (voiceTurn != VoiceTurn.IDLE) { endVoiceSession(true); return }
         if (!unlocked || !resumed || !versionApproved) return
         if (localVoice != null || activeTtsId != null || neuralPending || neuralPlayback != null) { stopSpeechPlayback(); return }
         val sample = "Hey, Master! I'm FELRIA. It's lovely to hear from you."
@@ -2977,6 +3302,17 @@ class MainActivity : Activity() {
 
     private fun reply(message: String, publicSpeech: Boolean = false) {
         if (!unlocked || !resumed) return
+        if (WakeStandby.active()) WakeStandby.stop(this)
+        if (voiceTurn == VoiceTurn.THINKING || voiceTurn == VoiceTurn.SPEAKING) {
+            replyReached = true
+            voiceContextQuestion?.let { question ->
+                if (voiceContext.size >= 3) voiceContext.removeFirst()
+                voiceContext.addLast(question.take(500) to message.take(12000))
+            }
+            voiceContextQuestion = null
+            followupAt = 0L
+            voiceTurn = VoiceTurn.SPEAKING
+        }
         clearAnswerDetails()
         showReplyPage()
         response.text = message
@@ -3019,9 +3355,11 @@ class MainActivity : Activity() {
             if (voice != null && engine.setVoice(voice) == TextToSpeech.SUCCESS) {
                 ttsReady = true
                 val id = "felria-reply-${++ttsSequence}"
+                if (!focus.acquire()) { hologramStatus.text = "AUDIO BUSY • TEXT SHOWN"; return }
                 activeTtsId = id
                 if (engine.speak(message, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
                     activeTtsId = null
+                    focus.release()
                     clearHologramSpeech()
                     hologramStatus.text = "OFFLINE VOICE UNAVAILABLE"
                 }
@@ -3029,7 +3367,7 @@ class MainActivity : Activity() {
                 engine.stop()
                 hologramStatus.text = "OFFLINE VOICE UNAVAILABLE"
             }
-        } catch (_: RuntimeException) { hologramStatus.text = "VOICE UNAVAILABLE • TEXT SHOWN" }
+        } catch (_: RuntimeException) { activeTtsId = null; focus.release(); hologramStatus.text = "VOICE UNAVAILABLE • TEXT SHOWN" }
     }
 
     private fun actionButton(text: String, action: () -> Unit) = Button(this).apply {
@@ -3088,6 +3426,8 @@ class MainActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        window.decorView.removeCallbacks(voiceTicker)
+        endVoiceSession(false)
         pendingAssistantDestination = null
         cancelIntelligence()
         modernBackHandler?.setEnabled(false)

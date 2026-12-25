@@ -1,5 +1,6 @@
 package com.felria.assistant
 
+import com.felria.assistant.voice.MicrophoneLease
 import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -22,7 +23,10 @@ internal class VoicePracticeCapture(private val onLevel: (Float) -> Unit = {}, p
             var result: ByteArray? = null
             val buffer = ShortArray(1024)
             val pcm = ByteBuffer.allocate(VoicePracticeStore.MAX_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+            var held = false
             try {
+                check(MicrophoneLease.acquire(this))
+                held = true
                 val rate = VoicePracticeStore.SAMPLE_RATE
                 val minBuffer = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 check(minBuffer > 0 && !canceled.get())
@@ -55,6 +59,7 @@ internal class VoicePracticeCapture(private val onLevel: (Float) -> Unit = {}, p
                 try { audio?.stop() } catch (_: Exception) {}
                 try { audio?.release() } catch (_: Exception) {}
                 recorder = null
+                if (held) MicrophoneLease.release(this)
                 buffer.fill(0)
                 pcm.array().fill(0)
                 if (canceled.get()) { result?.fill(0); result = null }
