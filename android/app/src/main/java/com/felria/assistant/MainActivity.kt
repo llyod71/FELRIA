@@ -443,9 +443,9 @@ class MainActivity : Activity() {
         val selected = FelriaVoiceInteractionService.isSelected(this)
         present(AlertDialog.Builder(this)
             .setTitle("What FELRIA can do")
-            .setMessage("Available in this build\n• Tap Mic for local streaming speech, automatic pause detection and transcript review.\n• Opt-in conversation mode follows up after a reply.\n• Enable Hey FELRIA standby while the app is visible; a wake outside the app opens a notification.\n• Speak replies using installed local voices.\n• Ask for the time, a joke or supported phone actions, such as opening YouTube.\n• Ask a public question for research. Online questions need internet and your approval.\n• Explore private memory, privacy controls and the learning journal.\n\nSystem assistant: " +
+            .setMessage("Available in this build\n• Tap Mic for local streaming speech, automatic pause detection and transcript review.\n• Opt-in conversation mode follows up after a reply.\n• Enable Hey FELRIA standby while the app is visible; a wake outside the app opens a notification.\n• Speak replies using installed local voices.\n• Action Core: launch installed apps, request playback and adjust volume, prepare alarms, timers, events and email drafts.\n• Ask a public question for research. Online questions need internet and your approval.\n• Explore private memory, privacy controls and the learning journal.\n\nSystem assistant: " +
                 (if (selected) "Selected" else "Not selected") +
-                ". Android owner authentication is required before using the shortcuts. The upgrade word is only for manual upgrades.\n\nIn development\n• Speaker verification, dedicated low-power keyword model and call controls.\n• Broader language and intelligence support.")
+                ". Android owner authentication is required before using the shortcuts. The upgrade word is only for manual upgrades.\n\nIn development\n• Speaker verification, dedicated low-power keyword model and call controls.\n• Live screen reading and connected inbox access.\n• Broader language and intelligence support.")
             .setPositiveButton("Explore tools") { _, _ -> if (unlocked && resumed) navigateAssistant("tools") }
             .setNeutralButton("Assistant settings") { _, _ -> showSystemAssistantSettings() }
             .setNegativeButton("Close", null).create())
@@ -1231,9 +1231,10 @@ class MainActivity : Activity() {
             filters = arrayOf(InputFilter.LengthFilter(12000))
             protectPrivateInput(this)
         }
-        presentSensitive(AlertDialog.Builder(this).setTitle("Selected screen text")
+        val dialog = AlertDialog.Builder(this).setTitle("Selected screen text")
             .setMessage("Paste text you have chosen to share. This viewer is local; it does not capture the live screen or upload text. Visual understanding is not yet installed.")
             .setView(input).setNegativeButton("Close") { _, _ -> input.text.clear() }
+            .setNeutralButton("Paste selected text", null)
             .setPositiveButton("View locally") { _, _ ->
                 val selected = input.text.toString().trim()
                 input.text.clear()
@@ -1241,7 +1242,14 @@ class MainActivity : Activity() {
                     presentSensitive(AlertDialog.Builder(this).setTitle("Selected text")
                         .setMessage(selected).setPositiveButton("Close", null).create())
                 }
-            }.create())
+            }.create()
+        presentSensitive(dialog)
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+            if (!unlocked || !resumed || !versionApproved) return@setOnClickListener
+            val clip = getSystemService(android.content.ClipboardManager::class.java).primaryClip
+            val selected = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text else null
+            if (selected != null) input.setText(selected.take(12000)) else input.hint = "No plain text on clipboard"
+        }
     }
 
     private fun showEmailDraft(initial: String) {
