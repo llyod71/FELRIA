@@ -21,6 +21,7 @@ import javax.net.ssl.HttpsURLConnection
 /** Public, attributed reference material only. Never read private memory or credentials. */
 internal object KnowledgeJournal {
     private const val JOB = 47031
+    private const val MAX_ENTRIES = 80
     private const val PERIOD = 12 * 60 * 60 * 1000L
     private const val ENDPOINT = "https://en.wikipedia.org/w/api.php?action=query&generator=random&grnnamespace=0&grnlimit=1&prop=extracts%7Cinfo&exintro=1&explaintext=1&exchars=700&format=json&formatversion=2"
     private fun settings(ctx: Context) = ctx.getSharedPreferences("knowledge_settings_v1", Context.MODE_PRIVATE)
@@ -64,14 +65,46 @@ internal object KnowledgeJournal {
         val f = file(ctx)
         val data = try { JSONArray(f.readFully().toString(Charsets.UTF_8)) }
         catch (_: java.io.FileNotFoundException) { return emptyList() }
-        return List(data.length()) { data.getJSONObject(it) }
+        return List(data.length().coerceAtMost(MAX_ENTRIES)) { data.getJSONObject(it) }
     }
 
+    private fun language(entry: JSONObject): String = entry.optString("language", "en")
+    private fun valid(entry: JSONObject): Boolean {
+        val lang = language(entry)
+        if (lang !in listOf("en", "hi", "bn")) return false
+        if (entry.optLong("pageId") <= 0 || entry.optLong("retrievedAt") <= 0) return false
+        val source = entry.optString("source")
+        if (!KnowledgeLookup.validSource(source, lang)) return false
+        val title = entry.optString("title")
+        val extract = entry.optString("extract")
+        return title.isNotBlank() && title.length <= 180 && extract.length in 40..700
+    }
+
+    /** Background fetch is allowed only with the opted-in schedule and network permission. */
     @Synchronized
     fun save(ctx: Context, entry: JSONObject) {
-        if (!enabled(ctx)) return
-        val old = read(ctx).filter { it.optLong("pageId") != entry.optLong("pageId") }
-        val list = (listOf(entry) + old).take(40)
+        if (!enabled(ctx) || PrivacyPolicy.networkLocked(ctx) || Thread.currentThread().isInterrupted) return
+        write(ctx, entry)
+    }
+
+    /** Explicit owner action after inspecting an actual public Wikipedia reference. */
+    @Synchronized
+    fun saveApproved(ctx: Context, reference: ReferenceResult, language: TalkLanguage): Boolean {
+        val entry = JSONObject().put("pageId", reference.pageId)
+            .put("title", reference.title).put("extract", reference.extract)
+            .put("source", reference.source).put("language", language.code)
+            .put("license", "CC BY-SA 4.0 (see article/history for attribution and applicable terms)")
+            .put("retrievedAt", System.currentTimeMillis())
+        if (!valid(entry)) return false
+        write(ctx, entry)
+        return true
+    }
+
+    private fun write(ctx: Context, entry: JSONObject) {
+        require(valid(entry))
+        val old = read(ctx).filter { valid(it) &&
+            !(it.optLong("pageId") == entry.optLong("pageId") && language(it) == language(entry)) }
+        val list = (listOf(entry) + old).take(MAX_ENTRIES)
         val data = JSONArray()
         list.forEach { data.put(it) }
         val f = file(ctx)
@@ -82,6 +115,16 @@ internal object KnowledgeJournal {
         } catch (e: Exception) {
             f.failWrite(out)
             throw e
+        }
+    }
+
+    /** Exact, same-language title matching only; no vague or time-sensitive inferences. */
+    @Synchronized
+    fun lookup(ctx: Context, canonical: String, topic: String, requested: TalkLanguage): JSONObject? {
+        val now = System.currentTimeMillis()
+        return read(ctx).firstOrNull {
+            valid(it) && language(it) == requested.code &&
+                KnowledgeLookup.matches(canonical, topic, it.optString("title"), it.optLong("retrievedAt"), now)
         }
     }
 
@@ -131,7 +174,7 @@ internal object KnowledgeJournal {
             val extract = page.getString("extract").trim().take(700)
             check(pageId > 0 && rev > 0 && title.isNotBlank() && extract.length >= 40)
             return JSONObject().put("pageId", pageId).put("title", title).put("extract", extract)
-                .put("source", "https://en.wikipedia.org/w/index.php?oldid=" + rev)
+                .put("source", "https://en.wikipedia.org/w/index.php?oldid=" + rev).put("language", "en")
                 .put("license", "CC BY-SA 4.0 (see article/history for attribution and applicable terms)")
                 .put("retrievedAt", System.currentTimeMillis())
         } finally { connection.disconnect() }
@@ -183,3 +226,4 @@ class KnowledgeLearningJob : JobService() {
         super.onDestroy()
     }
 }
+

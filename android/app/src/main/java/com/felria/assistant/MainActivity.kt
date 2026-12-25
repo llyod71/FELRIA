@@ -626,7 +626,7 @@ class MainActivity : Activity() {
         addTilePair(quick, dashboardTile("☼", "Weather", "Forecast") { researchInput(ResearchKind.CITY, TalkLanguage.EN) },
             dashboardTile("⌕", "Online search", "Find information") { openSearchPage() })
         addTilePair(quick, dashboardTile("▷", "Open YouTube", "Phone command") { execute("Open YouTube") },
-            dashboardTile("✦", "Learning journal", "Public knowledge") { showLearningJournal() })
+            dashboardTile("✦", "Learning center", "Learn and recall public knowledge") { showLearningCenter() })
         addTilePair(quick, dashboardTile("✦", "Capabilities", "What I can do") { showCapabilitiesGuide() },
             dashboardTile("◉", "System assistant", "Gesture & role setup") { showSystemAssistantSettings() })
         homePanel.addView(quick, panelParams())
@@ -686,7 +686,7 @@ class MainActivity : Activity() {
             dashboardTile("◌", "Voice conversation", "Follow-up turns with review") { showConversationMode() },
             dashboardTile("◎", "Calibrate wake phrase", "Foreground practice & alias") { showWakeSetup() },
             dashboardTile("◎", "Owner voice practice", "Local practice recordings") { openVoicePractice() },
-            dashboardTile("✦", "Learning journal", "Public knowledge collection") { showLearningJournal() },
+            dashboardTile("✦", "Learning center", "Offline knowledge & learning schedule") { showLearningCenter() },
             dashboardTile("▤", "Private memory", "Encrypted local notes") { showMemory() },
             dashboardTile("◇", "Privacy shield", "Network and protection controls") { showPrivacyShield() },
             dashboardTile("⌘", "Developer upgrades", "Manual changes only") { showDeveloperUpgrades() },
@@ -720,7 +720,7 @@ class MainActivity : Activity() {
             dashboardTile("◖", "Android fallback voice", "Choose an installed offline voice") { showVoiceOptions() },
             dashboardTile("✦", "Intelligence connection", "Manage external reasoning access") { showIntelligence() },
             dashboardTile("⌕", "Search provider", "Public references or optional Brave Search") { showWebSearchProvider() },
-            dashboardTile("✦", "Automatic learning", "Manage public knowledge collection") { showFeatureAuthorization() },
+            dashboardTile("✦", "Learning center", "Manage public knowledge collection") { showLearningCenter() },
             dashboardTile("◇", "Security check", "Android device security settings") { securityCheck() },
             dashboardTile("⌘", "Developer upgrades", "Protected manual changes") { showDeveloperUpgrades() },
             dashboardTile("×", "Clear current conversation", "Remove the visible exchange") { clearConversation() }
@@ -1081,6 +1081,7 @@ class MainActivity : Activity() {
             }
             command in listOf("show memory", "private memory", "what do you remember") -> showMemory()
             command in listOf("what did you learn", "what have you learned", "learning journal") -> showLearningJournal()
+            command == "learning center" -> showLearningCenter()
             command in listOf("upgrade", "upgrade key", "add features") -> showDeveloperUpgrades()
             command in listOf("security check", "check security", "check my phone security") -> securityCheck()
             command == "tell me a joke" || command == "tell a joke" -> reply(l.text(
@@ -1143,8 +1144,15 @@ class MainActivity : Activity() {
                 if (city == null) researchInput(ResearchKind.CITY, language)
                 else askResearch(ResearchRequest(ResearchKind.CITY, city, language))
             }
-            AutomaticRouter.Route.REFERENCE ->
-                askResearch(ResearchRequest(ResearchKind.WIKIPEDIA, AutomaticRouter.referenceTopic(canonical), language))
+            AutomaticRouter.Route.REFERENCE -> {
+                val topic = AutomaticRouter.referenceTopic(canonical)
+                val request = ResearchRequest(ResearchKind.WIKIPEDIA, topic, language)
+                val learned = if (PublicQueryGuard.allowed(topic)) runCatching {
+                    KnowledgeJournal.lookup(this, canonical, topic, language)
+                }.getOrNull() else null
+                if (learned != null) showLearnedReference(learned, request)
+                else askResearch(request)
+            }
             AutomaticRouter.Route.WEB -> {
                 val topic = ConversationLanguage.webQuery(canonical)
                 if (searchCredential.configured()) {
@@ -1580,6 +1588,23 @@ class MainActivity : Activity() {
         resultDetails.addView(weather, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
     }
 
+    private fun showLearnedReference(entry: org.json.JSONObject, request: ResearchRequest) {
+        val l = request.language
+        val title = entry.optString("title")
+        val extract = entry.optString("extract")
+        val source = entry.optString("source")
+        val date = DateFormat.getDateInstance().format(Date(entry.optLong("retrievedAt")))
+        reply(l.text("From my saved knowledge: ", "मेरे सहेजे हुए ज्ञान से: ", "আমার সংরক্ষিত তথ্য থেকে: ") +
+            title + ". " + extract, publicSpeech = true)
+        addAnswerCard("On-device knowledge", "Saved " + date + " · No network request was made.",
+            "Wikipedia · CC BY-SA 4.0 · Reference extract; not independently verified.", "Read saved source online") {
+            if (KnowledgeLookup.validSource(source, l.code)) open(Intent(Intent.ACTION_VIEW, Uri.parse(source)), "Opening the reference.")
+        }
+        addAnswerCard("Refresh information", "Request an updated public reference if needed.", actionTitle = "Look up online") {
+            askResearch(request)
+        }
+    }
+
     private fun showWikiResult(result: ReferenceResult?, request: ResearchRequest) {
         val l = request.language
         if (result == null) {
@@ -1590,6 +1615,18 @@ class MainActivity : Activity() {
         reply(result.title + ". " + result.extract, publicSpeech = true)
         addAnswerCard(result.title, "", "Wikipedia · Reference extract, not independently verified · CC BY-SA 4.0",
             "Read source") { open(Intent(Intent.ACTION_VIEW, Uri.parse(result.source)), "Opening the reference.") }
+        if (result.pageId > 0 && result.extract.length >= 40) {
+            addAnswerCard("Keep for offline use", "Save this public reference and its source to FELRIA's local knowledge. No AI provider training.",
+                actionTitle = "Save knowledge") {
+                if (unlocked && resumed && versionApproved) {
+                    try {
+                        if (KnowledgeJournal.saveApproved(this, result, l)) {
+                            android.widget.Toast.makeText(this, "Saved locally. Ask the topic again offline.", android.widget.Toast.LENGTH_LONG).show()
+                        } else android.widget.Toast.makeText(this, "Reference could not be saved.", android.widget.Toast.LENGTH_SHORT).show()
+                    } catch (_: Exception) { android.widget.Toast.makeText(this, "Could not write knowledge.", android.widget.Toast.LENGTH_SHORT).show() }
+                }
+            }
+        }
         addWebSearchChoice(request)
     }
 
@@ -1621,7 +1658,7 @@ class MainActivity : Activity() {
 
     private fun showIntelligence() {
         if (!unlocked || !resumed || !versionApproved) return
-        val items = arrayOf("Configure gateway", "Check gateway connection", "Disconnect gateway")
+        val items = arrayOf("Configure gateway", "Check gateway connection", "Disconnect gateway", "Learning center", "Connection and privacy guide")
         present(AlertDialog.Builder(this)
             .setTitle("Intelligence Core")
             .setItems(items) { _, which ->
@@ -1638,9 +1675,18 @@ class MainActivity : Activity() {
                             try { intelligenceConfig.clear(); reply("AI gateway disconnected. Private mode still works.") }
                             catch (_: Exception) { reply("The gateway could not be fully removed.") }
                         }.create())
+                    3 -> showLearningCenter()
+                    4 -> showConnectionGuide()
                 }
             }
             .setNegativeButton("Close", null).create())
+    }
+
+    private fun showConnectionGuide() {
+        if (!unlocked || !resumed || !versionApproved) return
+        present(AlertDialog.Builder(this).setTitle("Connection guide")
+            .setMessage("Use the owner-operated gateway from the FELRIA setup kit. Provider credentials belong in the gateway's secret settings, never in the app or GitHub. Only connect services whose age, account and permitted-use rules you meet. If a service is unavailable to you, leave its slot unconfigured.\n\nConfigure gateway, save the exact HTTPS address and random connection token, then Check gateway connection. The check only verifies configured secret slots. Ask a standalone public reasoning question and approve the exact text before sending. No private history is transmitted. Servers and providers still process requests; usage may be billed. No provider-generated answer is automatically stored or used to retrain a model.")
+            .setPositiveButton("Close", null).create())
     }
 
     private fun configureIntelligence() {
@@ -2083,12 +2129,25 @@ class MainActivity : Activity() {
             }.create())
     }
 
+    private fun showLearningCenter() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val count = runCatching { KnowledgeJournal.read(this).size }.getOrDefault(0)
+        val enabled = KnowledgeJournal.enabled(this)
+        val box = vertical().apply { setPadding(dp(20), dp(12), dp(20), dp(12)) }
+        box.addView(leftLabel("$count / 80 public references stored on this device", 18f, Color.WHITE, true))
+        box.addView(leftLabel(if (enabled) "Automatic collection enabled · charging and unmetered connection only" else "Automatic collection paused", 13f, muted))
+        box.addView(leftLabel("After researching a topic, tap Save knowledge. Ask an exact saved title with What is or Tell me about while offline. References include revision source and date. No model weight training or AI answer harvesting.", 14f, muted))
+        box.addView(secondaryButton("View / clear knowledge") { showLearningJournal() })
+        box.addView(secondaryButton(if (enabled) "Pause automatic collection" else "Enable automatic collection") { showFeatureAuthorization() })
+        present(AlertDialog.Builder(this).setTitle("Learning center").setView(box).setPositiveButton("Close", null).create())
+    }
+
     private fun showLearningJournal() {
         if (!unlocked || !resumed || !versionApproved) return
         try {
             val entries = KnowledgeJournal.read(this)
-            val status = if (KnowledgeJournal.enabled(this)) "Automatic collection enabled (while charging and on unmetered internet)." else "Automatic collection off. Enable it from Tools → Automatic learning."
-            val text = if (entries.isEmpty()) "Nothing collected yet." else entries.take(10).joinToString("\n\n") { entry ->
+            val status = if (KnowledgeJournal.enabled(this)) "Automatic collection enabled (while charging and on unmetered internet)." else "Automatic collection off. Enable it from Learning center."
+            val text = if (entries.isEmpty()) "Nothing collected yet." else entries.take(80).joinToString("\n\n") { entry ->
                 val date = DateFormat.getDateTimeInstance().format(Date(entry.getLong("retrievedAt")))
                 entry.getString("title") + "\n" + entry.getString("extract") + "\nWikipedia • " + date +
                     "\n" + entry.getString("source") + "\n" + entry.getString("license")

@@ -16,7 +16,7 @@ internal data class ResearchPlace(val name: String, val region: String, val coun
 }
 internal data class WeatherResult(val place: ResearchPlace, val time: String, val day: String,
     val current: Double, val low: Double, val high: Double)
-internal data class ReferenceResult(val title: String, val extract: String, val source: String)
+internal data class ReferenceResult(val title: String, val extract: String, val source: String, val pageId: Long = 0L)
 
 internal data class WebResult(val title: String, val description: String, val url: String, val host: String)
 internal enum class ResearchKind { WIKIPEDIA, WEB, CITY, WEATHER, BRAVE, INTELLIGENCE }
@@ -108,10 +108,11 @@ internal object LiveResearch {
         return (0 until pages.length()).mapNotNull { i ->
             val page = pages.optJSONObject(i) ?: return@mapNotNull null
             val rev = page.optLong("lastrevid")
+            val pageId = page.optLong("pageid")
             val extract = page.optString("extract").trim().take(700)
             val title = page.optString("title").trim().take(180)
-            if (rev <= 0 || extract.isBlank() || title.isBlank()) null
-            else page.optInt("index", i + 1) to ReferenceResult(title, extract, "https://" + host + "/w/index.php?oldid=" + rev)
+            if (rev <= 0 || pageId <= 0 || extract.isBlank() || title.isBlank()) null
+            else page.optInt("index", i + 1) to ReferenceResult(title, extract, "https://" + host + "/w/index.php?oldid=" + rev, pageId)
         }.sortedBy { it.first }.take(count).map { it.second }
     }
 
