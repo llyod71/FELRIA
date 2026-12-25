@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<voice-interaction-service
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="com.felria.assistant.system.FelriaVoiceInteractionSessionService"
+    android:recognitionService="com.felria.assistant.system.FelriaRecognitionService"
+    android:settingsActivity="com.felria.assistant.MainActivity"
+    android:supportsAssist="true"
+    android:supportsLocalInteraction="false"
+    android:supportsLaunchVoiceAssistFromKeyguard="false" />

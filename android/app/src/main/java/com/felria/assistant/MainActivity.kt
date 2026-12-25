@@ -1,6 +1,9 @@
 package com.felria.assistant
 
 import android.app.Activity
+import com.felria.assistant.system.AssistRoute
+import com.felria.assistant.system.AssistantLaunchRequest
+import com.felria.assistant.system.FelriaVoiceInteractionService
 import android.Manifest
 import android.content.pm.PackageManager
 import android.content.pm.ApplicationInfo
@@ -115,6 +118,7 @@ class MainActivity : Activity() {
     private var pendingImport: Pair<SpeechModelSpec, Uri>? = null
     private val appVersion by lazy { packageManager.getPackageInfo(packageName, 0).longVersionCode }
     private var resumed = false
+    private var pendingAssistantDestination: AssistantLaunchRequest.Destination? = null
     private var firstPrompt = true
     private var pendingSuccessAt: Long? = null
     private var pendingAfterAuth: (() -> Unit)? = null
@@ -154,6 +158,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingAssistantDestination = AssistantLaunchRequest.consume(intent)
+        setIntent(Intent(this, MainActivity::class.java))
         volumeControlStream = AudioManager.STREAM_MUSIC
         ownerAccess = OwnerAccessGate(this)
         applyCapturePolicy()
@@ -212,6 +218,28 @@ class MainActivity : Activity() {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val destination = AssistantLaunchRequest.consume(intent) ?: return
+        setIntent(Intent(this, MainActivity::class.java))
+        ownerAccess.cancel()
+        pendingSuccessAt = null
+        pendingAfterAuth = null
+        pendingMicAction = null
+        pendingMicGranted = false
+        cancelVoicePractice()
+        cancelOfflineSpeech()
+        cancelResearch()
+        stopWatchingConnectivity()
+        lockInterface()
+        pendingAssistantDestination = destination
+        firstPrompt = true
+        if (resumed) {
+            firstPrompt = false
+            window.decorView.post { if (resumed && !unlocked) requestOwnerAccess() }
+        }
+    }
+
     override fun onPostResume() {
         super.onPostResume()
         resumed = true
@@ -260,6 +288,7 @@ class MainActivity : Activity() {
         // Actually leaving the app still closes private access.
         pendingMicAction = null
         pendingMicGranted = false
+        if (isFinishing || getSystemService(KeyguardManager::class.java).isDeviceLocked) pendingAssistantDestination = null
         if (unlocked) lockInterface()
         super.onStop()
     }
@@ -319,6 +348,7 @@ class MainActivity : Activity() {
                 }
             },
             onDenied = { message ->
+                pendingAssistantDestination = null
                 pendingSuccessAt = null
                 pendingAfterAuth = null
                 if (!unlocked && !isFinishing && !isDestroyed) lockStatus.text = message
@@ -328,9 +358,71 @@ class MainActivity : Activity() {
 
     private fun unlockAssistant() {
         if (!resumed || isFinishing || isDestroyed ||
-            !getSystemService(KeyguardManager::class.java).isDeviceSecure) return
+            !getSystemService(KeyguardManager::class.java).isDeviceSecure ||
+            getSystemService(KeyguardManager::class.java).isDeviceLocked) return
         unlocked = true
         showAssistant()
+        val destination = pendingAssistantDestination
+        pendingAssistantDestination = null
+        if (destination != null) window.decorView.post {
+            if (destination.valid() && unlocked && resumed && versionApproved && !isFinishing && !isDestroyed &&
+                !getSystemService(KeyguardManager::class.java).isDeviceLocked) {
+                routeAssistantDestination(destination.route)
+            }
+        }
+    }
+
+    private fun routeAssistantDestination(route: AssistRoute) {
+        if (!unlocked || !resumed || !versionApproved ||
+            getSystemService(KeyguardManager::class.java).isDeviceLocked) return
+        when (route) {
+            AssistRoute.HOME -> navigateAssistant("home")
+            AssistRoute.TALK -> { navigateAssistant("chat"); openVoiceInput() }
+            AssistRoute.TYPE -> {
+                navigateAssistant("chat")
+                field.requestFocus()
+                (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                    .showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+            }
+            AssistRoute.RESEARCH -> openSearchPage()
+            AssistRoute.TOOLS -> navigateAssistant("tools")
+            AssistRoute.CAPABILITIES -> showCapabilitiesGuide()
+            AssistRoute.PRIVACY -> showPrivacyShield()
+            AssistRoute.VOICE_SETUP -> openOfflineSpeechLab()
+            AssistRoute.SETTINGS -> navigateAssistant("settings")
+        }
+    }
+
+    private fun showCapabilitiesGuide() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val selected = FelriaVoiceInteractionService.isSelected(this)
+        present(AlertDialog.Builder(this)
+            .setTitle("What FELRIA can do")
+            .setMessage("Available in this build\n• Tap Mic for offline speech with an installed language model; review your transcript before sending.\n• Speak replies using installed local voices.\n• Ask for the time, a joke or supported phone actions, such as opening YouTube.\n• Ask a public question for research. Online questions need internet and your approval.\n• Explore private memory, privacy controls and the learning journal.\n\nSystem assistant: " +
+                (if (selected) "Selected" else "Not selected") +
+                ". Android owner authentication is required before using the shortcuts. The upgrade word is only for manual upgrades.\n\nIn development\n• Background Hey FELRIA and automatic conversation listening.\n• Speaker verification and call controls.\n• Broader language and intelligence support.")
+            .setPositiveButton("Explore tools") { _, _ -> if (unlocked && resumed) navigateAssistant("tools") }
+            .setNeutralButton("Assistant settings") { _, _ -> showSystemAssistantSettings() }
+            .setNegativeButton("Close", null).create())
+    }
+
+    private fun showSystemAssistantSettings() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val selected = FelriaVoiceInteractionService.isSelected(this)
+        val roleAvailable = try { getSystemService(RoleManager::class.java).isRoleAvailable(RoleManager.ROLE_ASSISTANT) }
+            catch (_: RuntimeException) { false }
+        present(AlertDialog.Builder(this)
+            .setTitle("System assistant")
+            .setMessage("Android assistant role: " + (if (roleAvailable) "Available" else "Not reported by this device") +
+                "\nFELRIA: " + (if (selected) "Selected" else "Not selected") +
+                "\n\nChoose FELRIA as your digital assistant in Default apps. Android and Samsung control which gesture or side button invokes it. The system panel opens without the upgrade word; private actions still require Android owner authentication.\n\nBackground wake-word support is not included in Phase 2.")
+            .setPositiveButton("Open Android settings") { _, _ ->
+                if (unlocked && resumed) {
+                    try { startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
+                    catch (_: ActivityNotFoundException) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                }
+            }
+            .setNegativeButton("Close", null).create())
     }
 
     private fun showAssistant() {
@@ -478,6 +570,8 @@ class MainActivity : Activity() {
             dashboardTile("⌕", "Online search", "Find information") { openSearchPage() })
         addTilePair(quick, dashboardTile("▷", "Open YouTube", "Phone command") { execute("Open YouTube") },
             dashboardTile("✦", "Learning journal", "Public knowledge") { showLearningJournal() })
+        addTilePair(quick, dashboardTile("✦", "Capabilities", "What I can do") { showCapabilitiesGuide() },
+            dashboardTile("◉", "System assistant", "Gesture & role setup") { showSystemAssistantSettings() })
         homePanel.addView(quick, panelParams())
         val privacy = glassPanel()
         addSectionHeading(privacy, "Voice & privacy", "Manage ›") { navigateAssistant("settings") }
@@ -525,6 +619,8 @@ class MainActivity : Activity() {
         toolsPanel = vertical()
         toolsPanel.addView(pageHeading("Tools", "Explore what FELRIA can help you with."))
         listOf(
+            dashboardTile("✦", "Capabilities", "Explore supported features") { showCapabilitiesGuide() },
+            dashboardTile("◉", "System assistant", "Default assistant setup") { showSystemAssistantSettings() },
             dashboardTile("✦", "Intelligence Core", "Research and reasoning") { showIntelligence() },
             dashboardTile("⌕", "Online research", "Search public sources") { openSearchPage() },
             dashboardTile("◖", "Neural voice setup", "Local Kokoro voice") { showNeuralVoiceSetup() },
@@ -560,6 +656,7 @@ class MainActivity : Activity() {
         switches.addView(secondaryButton("Network lockdown / privacy shield") { showPrivacyShield() }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(10) })
         settingsPanel.addView(switches, panelParams())
         listOf(
+            dashboardTile("◉", "System assistant", "Default assistant setup") { showSystemAssistantSettings() },
             dashboardTile("◖", "Android fallback voice", "Choose an installed offline voice") { showVoiceOptions() },
             dashboardTile("✦", "Intelligence connection", "Manage external reasoning access") { showIntelligence() },
             dashboardTile("⌕", "Search provider", "Public references or optional Brave Search") { showWebSearchProvider() },
@@ -1284,7 +1381,7 @@ class MainActivity : Activity() {
             .setMessage("Android Battery Saver: " + (if (saver) "On" else "Off") +
                 "\n\nAutomatic learning: charging, unmetered internet and sufficient battery only. Waiting for an online query uses system connectivity events, not polling." +
                 "\n\nAndroid assistant role: " + (if (assistantRole) "Available on this device" else "Unavailable") +
-                ". Experimental Hey FELRIA listening is available while the authenticated app is open, for up to three minutes. It uses local English speech recognition and stops on exit or lock. Dedicated low-power hotword hardware, background listening and owner voice verification are not implemented.")
+                ". FELRIA: " + (if (FelriaVoiceInteractionService.isSelected(this)) "Selected" else "Not selected") + ". Experimental Hey FELRIA listening is available while the authenticated app is open, for up to three minutes. It uses local English speech recognition and stops on exit or lock. Dedicated low-power hotword hardware, background listening and owner voice verification are not implemented.")
             .setPositiveButton("Close", null).create())
     }
 
@@ -2991,6 +3088,7 @@ class MainActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        pendingAssistantDestination = null
         cancelIntelligence()
         modernBackHandler?.setEnabled(false)
         modernBackHandler = null
