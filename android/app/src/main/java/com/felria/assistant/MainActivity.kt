@@ -677,6 +677,7 @@ class MainActivity : Activity() {
         toolsPanel.addView(pageHeading("Tools", "Explore what FELRIA can help you with."))
         listOf(
             dashboardTile("✦", "Capabilities", "Explore supported features") { showCapabilitiesGuide() },
+            dashboardTile("⌘", "Action Core", "Apps, media, alarms, calendar & mail") { showActionCore() },
             dashboardTile("◉", "System assistant", "Default assistant setup") { showSystemAssistantSettings() },
             dashboardTile("✦", "Intelligence Core", "Research and reasoning") { showIntelligence() },
             dashboardTile("⌕", "Online research", "Search public sources") { openSearchPage() },
@@ -1133,8 +1134,151 @@ class MainActivity : Activity() {
                 reply(l.text("You're welcome! That was kind of you.", "कोई बात नहीं! बहुत प्यारा लगा।", "স্বাগতম! তোমার কথাটা খুব ভালো লাগল।"))
                 // The visualizer reacts to the reply audio itself.
             }
-            else -> routeQuestion(raw, original, l)
+            else -> if (!runPhoneAction(command, raw)) routeQuestion(raw, original, l)
         }
+    }
+
+    private fun showActionCore() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val commands = arrayOf("Open Spotify", "Open Gmail", "Play music", "Pause music",
+            "Next song", "Previous song", "Set volume to 40 percent",
+            "Set timer for 5 minutes", "Set alarm for 7:30 am", "Show calendar",
+            "New calendar event", "Draft email", "Read my screen")
+        present(AlertDialog.Builder(this).setTitle("Action Core")
+            .setItems(commands) { _, i ->
+                if (unlocked && resumed && versionApproved) execute(commands[i])
+            }.setNegativeButton("Close", null).create())
+    }
+
+    // Do not speak a status over newly started music or re-acquire its audio focus.
+    private fun actionStatus(text: String) {
+        endVoiceSession(false)
+        stopSpeechPlayback()
+        if (WakeStandby.active()) WakeStandby.stop(this)
+        if (unlocked && resumed) {
+            showReplyPage()
+            response.text = text
+        }
+    }
+
+    private fun phoneHandoff(intent: Intent, status: String) {
+        actionStatus(status)
+        try { startActivity(intent) }
+        catch (_: ActivityNotFoundException) { actionStatus("No compatible application is installed.") }
+        catch (_: SecurityException) { actionStatus("Android did not allow this action.") }
+        catch (_: RuntimeException) { actionStatus("This action is unavailable on this device.") }
+    }
+
+    private fun runPhoneAction(command: String, raw: String): Boolean {
+        val action = PhoneActionCore.parse(command, raw) ?: return false
+        if (!unlocked || !resumed || !versionApproved) return true
+        when (action) {
+            PhoneActionCore.Action.Menu -> { actionStatus("Choose a phone action."); showActionCore() }
+            PhoneActionCore.Action.Screen -> {
+                actionStatus("Live screen reading isn't enabled. You can copy selected text from another app and paste it here. FELRIA never silently captures your screen.")
+                showScreenText()
+            }
+            is PhoneActionCore.Action.Help -> actionStatus(action.description)
+            is PhoneActionCore.Action.Launch -> {
+                val intent = PhoneActionCore.appIntent(this, action.label)
+                if (intent == null) actionStatus("No unique installed app matches that name. Try its exact launcher label.")
+                else phoneHandoff(intent, "Opening the requested application.")
+            }
+            is PhoneActionCore.Action.PlaySearch -> {
+                if (PrivacyPolicy.networkLocked(this)) {
+                    actionStatus("Turn off network lockdown before handing a search to a music app.")
+                } else {
+                    actionStatus("Handing the music request to Spotify. Playback depends on the app and your account.")
+                    try { startActivity(PhoneActionCore.playIntent(action.query)) }
+                    catch (_: ActivityNotFoundException) {
+                        phoneHandoff(PhoneActionCore.spotifySearch(action.query), "Opening music search. Choose the result in Spotify.")
+                    } catch (_: RuntimeException) { actionStatus("Spotify couldn't accept the request.") }
+                }
+            }
+            is PhoneActionCore.Action.Media -> {
+                actionStatus("Sending the media command.")
+                try {
+                    PhoneActionCore.media(this, action)
+                    actionStatus("${action.description} requested. The active media app decides whether to respond.")
+                } catch (_: RuntimeException) { actionStatus("The media command could not be delivered.") }
+            }
+            is PhoneActionCore.Action.Volume -> {
+                actionStatus("Changing media volume.")
+                try { actionStatus("Media volume: ${PhoneActionCore.volume(this, action.percent)}%.") }
+                catch (_: RuntimeException) { actionStatus("Media volume couldn't be changed.") }
+            }
+            is PhoneActionCore.Action.Alarm -> phoneHandoff(PhoneActionCore.alarmIntent(action), "Review the alarm in your Clock app.")
+            is PhoneActionCore.Action.Timer -> phoneHandoff(PhoneActionCore.timerIntent(action), "Review the timer in your Clock app.")
+            is PhoneActionCore.Action.Calendar -> {
+                transcript.text = "Calendar request"
+                phoneHandoff(PhoneActionCore.calendarIntent(action),
+                    if (action.title == null) "Opening Calendar." else "Review the date, time and reminder before saving the event.")
+            }
+            is PhoneActionCore.Action.Email -> {
+                transcript.text = "Private email draft"
+                actionStatus("Prepare your draft. You stay in control of sending.")
+                showEmailDraft(action.body)
+            }
+        }
+        return true
+    }
+
+    private fun showScreenText() {
+        val input = ProtectedEditText(this).apply {
+            hint = "Paste selected text from another application"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 4
+            filters = arrayOf(InputFilter.LengthFilter(12000))
+            protectPrivateInput(this)
+        }
+        presentSensitive(AlertDialog.Builder(this).setTitle("Selected screen text")
+            .setMessage("Paste text you have chosen to share. This viewer is local; it does not capture the live screen or upload text. Visual understanding is not yet installed.")
+            .setView(input).setNegativeButton("Close") { _, _ -> input.text.clear() }
+            .setPositiveButton("View locally") { _, _ ->
+                val selected = input.text.toString().trim()
+                input.text.clear()
+                if (unlocked && resumed && versionApproved && selected.isNotEmpty()) {
+                    presentSensitive(AlertDialog.Builder(this).setTitle("Selected text")
+                        .setMessage(selected).setPositiveButton("Close", null).create())
+                }
+            }.create())
+    }
+
+    private fun showEmailDraft(initial: String) {
+        if (!unlocked || !resumed || !versionApproved) return
+        val box = vertical().apply { setPadding(dp(18), dp(5), dp(18), dp(8)) }
+        fun entry(hintText: String, limit: Int, multi: Boolean): ProtectedEditText =
+            ProtectedEditText(this).apply {
+                hint = hintText
+                inputType = InputType.TYPE_CLASS_TEXT or if (multi) InputType.TYPE_TEXT_FLAG_MULTI_LINE else 0
+                if (!multi) setSingleLine(true) else minLines = 4
+                filters = arrayOf(InputFilter.LengthFilter(limit))
+                protectPrivateInput(this)
+                box.addView(this, LinearLayout.LayoutParams(-1, -2))
+            }
+        val recipient = entry("Recipient", 254, false)
+        val subject = entry("Subject", 200, false)
+        val body = entry("Message", 4000, true).apply { setText(initial) }
+        fun clear() { recipient.text.clear(); subject.text.clear(); body.text.clear() }
+        presentSensitive(AlertDialog.Builder(this).setTitle("Email draft")
+            .setMessage("Edit the recipient and message. Open your own email app to review and send. FELRIA does not send automatically.")
+            .setView(box).setNegativeButton("Cancel") { _, _ -> clear() }
+            .setPositiveButton("Open draft") { _, _ ->
+                val to = recipient.text.toString().trim()
+                val topic = subject.text.toString()
+                val message = body.text.toString()
+                clear()
+                if (!unlocked || !resumed || !versionApproved) return@setPositiveButton
+                if (!android.util.Patterns.EMAIL_ADDRESS.matcher(to).matches()) {
+                    actionStatus("Enter one valid email address before opening a draft.")
+                    return@setPositiveButton
+                }
+                if (PrivacyPolicy.networkLocked(this)) {
+                    actionStatus("Network lockdown is on. Unlock network access before sharing with your email app.")
+                    return@setPositiveButton
+                }
+                phoneHandoff(PhoneActionCore.emailIntent(to, topic, message), "Draft handed to your email app. Review and send there.")
+            }.create())
     }
 
     private fun routeQuestion(raw: String, canonical: String, language: TalkLanguage) {
