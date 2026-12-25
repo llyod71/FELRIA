@@ -97,6 +97,7 @@ class MainActivity : Activity() {
     private val neuralVoice by lazy { NeuralVoiceEngine(applicationContext) }
     private var neuralPending = false
     private var neuralPlayback: NeuralVoiceEngine.PreparedSpeech? = null
+    private var neuralQueued: NeuralVoiceEngine.PreparedSpeech? = null
     private var neuralPoll: Runnable? = null
     private var neuralTimeout: Runnable? = null
     private var neuralSerial = 0L
@@ -611,10 +612,13 @@ class MainActivity : Activity() {
         homePanel.addView(intelligence, panelParams())
         homePanel.addView(wake, panelParams())
         val neural = glassPanel()
-        addSectionHeading(neural, "Neural voice", "Setup ›") { showNeuralVoiceSetup() }
+        addSectionHeading(neural, "Voice studio", "Manage ›") { showVoiceStudio() }
         neuralInfo = leftLabel("", 14f, Color.WHITE, true)
         neural.addView(neuralInfo)
-        neural.addView(leftLabel("Kokoro · Bella • Local English synthesis", 12f, muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+        neural.addView(leftLabel("Local neural speech • Choose a voice and pace", 12f, muted),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+        neural.addView(secondaryButton("Choose voice & pace") { showVoiceStudio() },
+            LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
         neural.addView(secondaryButton("Speak new text") { if (neuralVoice.ready()) showNeuralVoiceTest() else showNeuralVoiceSetup() }, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
         homePanel.addView(neural, panelParams())
         val quick = glassPanel()
@@ -676,7 +680,7 @@ class MainActivity : Activity() {
             dashboardTile("◉", "System assistant", "Default assistant setup") { showSystemAssistantSettings() },
             dashboardTile("✦", "Intelligence Core", "Research and reasoning") { showIntelligence() },
             dashboardTile("⌕", "Online research", "Search public sources") { openSearchPage() },
-            dashboardTile("◖", "Neural voice setup", "Local Kokoro voice") { showNeuralVoiceSetup() },
+            dashboardTile("◖", "Voice studio", "Natural neural voices & pace") { showVoiceStudio() },
             dashboardTile("◌", "Offline speech models", "Speech recognition") { openOfflineSpeechLab() },
             dashboardTile("◉", "Hey FELRIA", "Background wake standby") { showBackgroundWake() },
             dashboardTile("◌", "Voice conversation", "Follow-up turns with review") { showConversationMode() },
@@ -712,6 +716,7 @@ class MainActivity : Activity() {
         settingsPanel.addView(switches, panelParams())
         listOf(
             dashboardTile("◉", "System assistant", "Default assistant setup") { showSystemAssistantSettings() },
+            dashboardTile("◖", "Voice studio", "Neural voice, pace & live test") { showVoiceStudio() },
             dashboardTile("◖", "Android fallback voice", "Choose an installed offline voice") { showVoiceOptions() },
             dashboardTile("✦", "Intelligence connection", "Manage external reasoning access") { showIntelligence() },
             dashboardTile("⌕", "Search provider", "Public references or optional Brave Search") { showWebSearchProvider() },
@@ -882,7 +887,8 @@ class MainActivity : Activity() {
         settingsVoiceToggle.text = voiceText
         captureToggle.text = if (screenshotsAllowed()) "Screenshots: Allowed" else "Screenshots: Blocked"
         refreshVoiceControls()
-        neuralInfo.text = if (NeuralVoiceModel.installed(this)) "Neural model installed" else "Install neural voice"
+        neuralInfo.text = if (NeuralVoiceModel.installed(this)) currentVoiceProfile().label + " • " + currentVoicePace().label
+            else "Install neural voice"
         try { volumeSlider.progress = getSystemService(AudioManager::class.java).getStreamVolume(AudioManager.STREAM_MUSIC) } catch (_: RuntimeException) {}
     }
 
@@ -1275,7 +1281,7 @@ class MainActivity : Activity() {
             .setTitle("Privacy shield")
             .setMessage("Private conversations: no cloud provider, no automatic history upload. Personal notes and approved practice audio use encrypted local storage. App overlays are restricted. Screenshot permission: " + (if (screenshotsAllowed()) "allowed in ordinary screens; visible text may be captured." else "blocked.") + " Sensitive key, credential and private-memory dialogs stay protected.\n\nPublic research: " +
                 (if (locked) "Blocked by network lockdown." else "Allowed only after reviewing a standalone public query; obvious secret/identifier patterns are blocked.") +
-                "\n\nPrivate speech: no cloud speech recognition. With the optional neural voice installed, English replies are synthesized inside FELRIA without saving audio or sending text to a system TTS engine. Without it, only selected nonprivate alerts or public results may use an advertised offline system voice. Spoken replies can be heard by people nearby." +
+                "\n\nPrivate speech: no cloud speech recognition. With the optional neural voice installed, English replies are synthesized inside FELRIA without saving audio or sending text to a system TTS engine. Without it, selected fixed phrases remain available; an optional offline Android fallback for public replies is off by default. Private text never uses the Android system voice. Spoken replies can be heard by people nearby." +
                 "\n\n" + (if (debug) "Development APK: do not trust it with sensitive personal data until production signing and security testing are complete." else "No security system is infallible. Use a trusted keyboard, maintained Android OS and secure screen lock."))
             .setNegativeButton("Close", null)
             .setPositiveButton(if (locked) "Allow public research" else "Enable network lockdown") { _, _ ->
@@ -2114,12 +2120,77 @@ class MainActivity : Activity() {
         } catch (_: Exception) { reply("Learning journal unavailable.") }
     }
 
+    private fun currentVoiceProfile(): NaturalVoiceProfile =
+        NaturalVoiceProfile.fromId(voicePrefs.getInt("neural_profile_v1", NaturalVoiceProfile.HEART.speakerId))
+
+    private fun currentVoicePace(): VoicePace = VoicePace.fromKey(voicePrefs.getString("neural_pace_v1", null))
+    private fun systemVoiceAllowed(): Boolean = voicePrefs.getBoolean("allow_public_system_voice", false)
+
+    private fun showVoiceStudio() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val installed = NeuralVoiceModel.installed(this)
+        val items = arrayOf(
+            "Voice: " + currentVoiceProfile().label,
+            "Pace: " + currentVoicePace().label,
+            if (installed) "Generate live test sentence" else "Install local neural voice",
+            if (systemVoiceAllowed()) "System fallback for public replies: ON" else "System fallback for public replies: OFF",
+            "Manage verified model"
+        )
+        present(AlertDialog.Builder(this).setTitle("FELRIA • Voice studio")
+            .setItems(items) { _, choice ->
+                if (!unlocked || !resumed || !versionApproved) return@setItems
+                when (choice) {
+                    0 -> chooseNaturalVoice()
+                    1 -> chooseVoicePace()
+                    2 -> if (neuralVoice.ready()) showNeuralVoiceTest() else showNeuralVoiceSetup()
+                    3 -> {
+                        voicePrefs.edit().putBoolean("allow_public_system_voice", !systemVoiceAllowed()).apply()
+                        showVoiceStudio()
+                    }
+                    4 -> showNeuralVoiceSetup()
+                }
+            }.setNegativeButton("Close", null).create())
+    }
+
+    private fun chooseNaturalVoice() {
+        val profiles = NaturalVoiceProfile.values()
+        val current = profiles.indexOf(currentVoiceProfile())
+        present(AlertDialog.Builder(this).setTitle("Neural voice • Choose a profile")
+            .setSingleChoiceItems(profiles.map { it.label }.toTypedArray(), current) { dialog, index ->
+                if (!unlocked || !resumed || !versionApproved) return@setSingleChoiceItems
+                endVoiceSession(true)
+                stopSpeechPlayback()
+                voicePrefs.edit().putInt("neural_profile_v1", profiles[index].speakerId).apply()
+                refreshDashboard()
+                dialog.dismiss()
+                window.decorView.post {
+                    if (unlocked && resumed && versionApproved) {
+                        if (neuralVoice.ready()) showNeuralVoiceTest() else showNeuralVoiceSetup()
+                    }
+                }
+            }.setNegativeButton("Cancel", null).create())
+    }
+
+    private fun chooseVoicePace() {
+        val paces = VoicePace.values()
+        present(AlertDialog.Builder(this).setTitle("Speech pace")
+            .setSingleChoiceItems(paces.map { it.label }.toTypedArray(), paces.indexOf(currentVoicePace())) { dialog, index ->
+                if (!unlocked || !resumed || !versionApproved) return@setSingleChoiceItems
+                endVoiceSession(true)
+                stopSpeechPlayback()
+                voicePrefs.edit().putString("neural_pace_v1", paces[index].name).apply()
+                refreshDashboard()
+                dialog.dismiss()
+                window.decorView.post { if (unlocked && resumed) showVoiceStudio() }
+            }.setNegativeButton("Cancel", null).create())
+    }
+
     private fun showNeuralVoiceSetup() {
         if (!unlocked || !resumed || !versionApproved) return
         if (NeuralVoiceModel.installed(this)) {
             present(AlertDialog.Builder(this)
                 .setTitle("FELRIA neural voice • Installed")
-                .setMessage("English replies are generated locally with Kokoro (Bella voice). Internet is not required. Long replies are read in part, with the rest displayed. Private text is not sent to Android's speech service. Generated audio stays in memory. Device speed and naturalness still need testing.")
+                .setMessage("English replies are synthesized locally using your chosen voice and pace. Internet is not required after installation. FELRIA reads up to four short segments; longer text remains displayed. Generated audio stays in memory. Voice quality and speed depend on your phone. The voices are synthetic, not recordings of a particular person.")
                 .setNegativeButton("Close", null)
                 .setNeutralButton("Remove model") { _, _ -> confirmRemoveNeuralVoice() }
                 .setPositiveButton("Speak new text") { _, _ -> showNeuralVoiceTest() }
@@ -2197,13 +2268,13 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             filters = arrayOf(InputFilter.LengthFilter(400))
             imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            setText("Master, I can now generate a new sentence with my own local voice engine.")
+            setText("Hey, Master! I'm Felria. Take your time. I'm listening, and I'm here whenever you need me.")
             protectPrivateInput(this)
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
         present(AlertDialog.Builder(this)
-            .setTitle("Live neural voice test")
-            .setMessage("Type your own English sentence. The text and generated audio are processed locally. No audio file is saved.")
+            .setTitle("Live voice test • " + currentVoiceProfile().label)
+            .setMessage("Type any new English sentence to hear your chosen synthetic voice. Inference and audio remain local. No audio file is saved.")
             .setView(input)
             .setNegativeButton("Cancel") { _, _ -> input.text.clear() }
             .setPositiveButton("Speak") { _, _ ->
@@ -2239,7 +2310,7 @@ class MainActivity : Activity() {
                     val voice = voices[index]
                     ttsReady = engine.setVoice(voice) == TextToSpeech.SUCCESS
                     if (ttsReady) {
-                        voicePrefs.edit().putString("voice", voice.name).apply()
+                        voicePrefs.edit().putString("voice", voice.name).putBoolean("allow_public_system_voice", true).apply()
                         val sample = when (voice.locale.language) {
                             "hi" -> "नमस्ते! मैं FELRIA हूँ। तुमसे बात करके खुशी हुई।"
                             "bn" -> "হ্যালো! আমি FELRIA। তোমার সঙ্গে কথা বলে ভালো লাগছে।"
@@ -3177,6 +3248,9 @@ class MainActivity : Activity() {
         val dynamic = neuralPlayback
         neuralPlayback = null
         dynamic?.release()
+        val queued = neuralQueued
+        neuralQueued = null
+        queued?.release()
         tts?.stop()
         val player = localVoice
         localVoice = null
@@ -3190,72 +3264,126 @@ class MainActivity : Activity() {
             !neuralVoice.ready() || TalkLanguage.detect(message) != TalkLanguage.EN ||
             SystemClock.elapsedRealtime() < neuralBackoffUntil) return false
         if (WakeStandby.active()) WakeStandby.stop(this)
-        // Keep first-stage inference bounded. The complete reply remains displayed.
-        val speech = if (message.length <= 160) message else {
-            val prefix = message.take(135)
-            prefix.substringBeforeLast(' ', prefix) + ". The rest is on your screen."
-        }
-        if (speech.isBlank()) return false
+        val segments = NaturalSpeechPlan.chunks(message)
+        if (segments.isEmpty()) return false
+        val profile = currentVoiceProfile()
+        val pace = currentVoicePace()
         val serial = ++neuralSerial
-        neuralPending = true
-        if (::voiceCore.isInitialized) voiceCore.preparing()
-        if (::headerVoiceState.isInitialized) headerVoiceState.text = "● Voice"
-        if (::hologramStatus.isInitialized) hologramStatus.text = "GENERATING VOICE"
-        if (::hearButton.isInitialized) hearButton.text = "Stop voice"
-        val timeout = Runnable {
-            if (serial == neuralSerial && neuralPending && unlocked && resumed) {
-                neuralBackoffUntil = SystemClock.elapsedRealtime() + 60000L
-                stopSpeechPlayback()
-                android.widget.Toast.makeText(this, "Neural voice timed out; using an available safe fallback. Text remains visible.", android.widget.Toast.LENGTH_LONG).show()
-                fallback()
-            }
+        var began = false
+        var failed = false
+        var queuedIndex = -1
+        var stopped = false
+
+        fun valid(): Boolean = serial == neuralSerial && unlocked && resumed && versionApproved &&
+            voiceRepliesEnabled() && !isFinishing && !isDestroyed && !stopped &&
+            !getSystemService(KeyguardManager::class.java).isDeviceLocked
+        fun showGenerating() {
+            if (::voiceCore.isInitialized) voiceCore.preparing()
+            if (::headerVoiceState.isInitialized) headerVoiceState.text = "● Voice"
+            if (::hologramStatus.isInitialized) hologramStatus.text = "GENERATING VOICE"
+            if (::hearButton.isInitialized) hearButton.text = "Stop voice"
         }
-        neuralTimeout = timeout
-        window.decorView.postDelayed(timeout, 18000L)
-        neuralVoice.submit(speech) { clip ->
-            if (serial != neuralSerial) { clip?.release(); return@submit }
-            neuralTimeout?.let { window.decorView.removeCallbacks(it) }
-            neuralTimeout = null
+        fun finish(partial: Boolean) {
+            if (serial != neuralSerial) return
+            stopped = true
+            stopSpeechPlayback()
+            if (partial && ::hologramStatus.isInitialized) hologramStatus.text = "TEXT REMAINDER • VOICE INTERRUPTED"
+        }
+        fun failure() {
+            if (!valid()) return
             neuralPending = false
-            if (!unlocked || !resumed || !versionApproved || !voiceRepliesEnabled() || isDestroyed || isFinishing) {
-                clip?.release()
-                clearHologramSpeech()
-                return@submit
-            }
-            if (clip == null) {
-                neuralBackoffUntil = SystemClock.elapsedRealtime() + 30000L
-                clearHologramSpeech()
+            failed = true
+            neuralBackoffUntil = SystemClock.elapsedRealtime() + 30000L
+            if (!began) {
+                finish(false)
                 fallback()
-                return@submit
-            }
+            } else if (neuralPlayback == null) finish(true)
+            // If a later segment failed, let the current audio finish and show the remaining text.
+        }
+        lateinit var request: (Int) -> Unit
+        lateinit var play: (NeuralVoiceEngine.PreparedSpeech, Int) -> Unit
+
+        play = playBlock@{ clip, index ->
+            if (!valid()) { clip.release(); return@playBlock }
             try {
                 if (!focus.acquire()) {
                     clip.release()
-                    clearHologramSpeech()
-                    return@submit
+                    finish(began)
+                    if (::hologramStatus.isInitialized) hologramStatus.text = "AUDIO BUSY • TEXT SHOWN"
+                    return@playBlock
                 }
                 neuralPlayback = clip
                 clip.track.play()
+                began = true
+                if (::headerVoiceState.isInitialized) headerVoiceState.text = "● Voice"
                 if (::hologramStatus.isInitialized) hologramStatus.text = "SPEAKING • LOCAL"
                 if (::hearButton.isInitialized) hearButton.text = "Stop voice"
                 if (::voiceCore.isInitialized) voiceCore.speakDynamic(clip.levels, clip::milliseconds)
-                if (::answerScroll.isInitialized) answerScroll.smoothScrollTo(0, 0)
+                if (index == 0 && ::answerScroll.isInitialized) answerScroll.smoothScrollTo(0, 0)
+                // Only one segment is prefetched. The model and existing playback remain private.
+                if (index + 1 < segments.size && !failed) request(index + 1)
                 val deadline = SystemClock.elapsedRealtime() + clip.frames * 1000L / clip.rate + 3000L
                 val poll = object : Runnable {
                     override fun run() {
+                        if (!valid()) {
+                            if (serial == neuralSerial) finish(false)
+                            return
+                        }
                         if (neuralPlayback !== clip) return
-                        if (!unlocked || !resumed || clip.finished() || SystemClock.elapsedRealtime() >= deadline) {
-                            stopSpeechPlayback()
-                        } else window.decorView.postDelayed(this, 60L)
+                        if (!clip.finished() && SystemClock.elapsedRealtime() < deadline) {
+                            window.decorView.postDelayed(this, 55L); return
+                        }
+                        neuralPlayback = null
+                        clip.release()
+                        neuralPoll = null
+                        val next = neuralQueued
+                        neuralQueued = null
+                        if (next != null) {
+                            play(next, queuedIndex)
+                        } else if (neuralPending) {
+                            focus.release()
+                            showGenerating()
+                        } else finish(failed)
                     }
                 }
                 neuralPoll = poll
-                window.decorView.postDelayed(poll, 60L)
+                window.decorView.postDelayed(poll, 55L)
             } catch (_: Exception) {
-                stopSpeechPlayback()
-                fallback()
+                if (neuralPlayback === clip) neuralPlayback = null
+                clip.release()
+                failure()
             }
         }
+        request = requestBlock@{ index ->
+            if (!valid() || failed) return@requestBlock
+            neuralPending = true
+            if (neuralPlayback == null) showGenerating()
+            val timeout = Runnable {
+                if (valid() && neuralPending) {
+                    neuralVoice.cancel()
+                    neuralTimeout = null
+                    failure()
+                }
+            }
+            neuralTimeout = timeout
+            window.decorView.postDelayed(timeout, 28000L)
+            neuralVoice.submit(segments[index], profile, pace) { clip ->
+                if (!valid()) { clip?.release(); return@submit }
+                neuralTimeout?.let { window.decorView.removeCallbacks(it) }
+                neuralTimeout = null
+                neuralPending = false
+                if (clip == null) {
+                    failure()
+                } else if (neuralPlayback == null) {
+                    play(clip, index)
+                } else {
+                    neuralQueued?.release()
+                    neuralQueued = clip
+                    queuedIndex = index
+                }
+            }
+        }
+        request(0)
         return true
     }
 
@@ -3292,12 +3420,14 @@ class MainActivity : Activity() {
         val sample = "Hey, Master! I'm FELRIA. It's lovely to hear from you."
         stopSpeechPlayback()
         val fallback = {
-            if (!speakBundled("felria_voice_sample")) {
+            if (speakBundled("felria_voice_sample")) {
+                if (::hologramStatus.isInitialized) hologramStatus.text = "BUNDLED VOICE SAMPLE"
+            } else {
                 speakPreviousFallback(sample, true)
             }
         }
-        // A bundled sample is immediate and does not depend on slow model initialization.
-        fallback()
+        // Hear FELRIA should test the actual selected voice, not misrepresent a fixed clip.
+        if (!tryNeuralSpeech(sample, fallback)) fallback()
     }
 
     private fun reply(message: String, publicSpeech: Boolean = false) {
@@ -3318,8 +3448,7 @@ class MainActivity : Activity() {
         response.text = message
         stopSpeechPlayback()
         if (!voiceRepliesEnabled()) return
-        val knownClip = bundledReply(message)
-        if (knownClip != null && speakBundled(knownClip)) return
+        // Prefer the selected neural voice for every newly generated English reply.
         if (tryNeuralSpeech(message) { speakPreviousFallback(message, publicSpeech) }) return
         speakPreviousFallback(message, publicSpeech)
     }
@@ -3342,8 +3471,8 @@ class MainActivity : Activity() {
         if (!unlocked || !resumed || !versionApproved || !voiceRepliesEnabled()) return
         val clip = bundledReply(message)
         if (clip != null && speakBundled(clip)) return
-        if (!publicSpeech) {
-            if (::hologramStatus.isInitialized) hologramStatus.text = "TEXT REPLY • VOICE UNAVAILABLE"
+        if (!publicSpeech || !systemVoiceAllowed()) {
+            if (::hologramStatus.isInitialized) hologramStatus.text = "TEXT REPLY • LOCAL VOICE UNAVAILABLE"
             return
         }
         val engine = tts ?: run { hologramStatus.text = "OFFLINE VOICE UNAVAILABLE"; return }

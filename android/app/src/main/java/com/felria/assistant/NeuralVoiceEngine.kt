@@ -45,7 +45,7 @@ internal class NeuralVoiceEngine(private val context: Context) {
 
     fun ready() = !closed && NeuralVoiceModel.installed(app)
 
-    fun submit(text: String, callback: (PreparedSpeech?) -> Unit) {
+    fun submit(text: String, profile: NaturalVoiceProfile, pace: VoicePace, callback: (PreparedSpeech?) -> Unit) {
         if (closed) { callback(null); return }
         val id = epoch.incrementAndGet()
         worker.execute {
@@ -59,7 +59,7 @@ internal class NeuralVoiceEngine(private val context: Context) {
                 // A missing JNI method caused ART to abort rather than throw a recoverable error.
                 // We already play only complete PCM; callback-free generation preserves that
                 // behavior. Cancellation invalidates the epoch; stale audio is wiped below.
-                val audio = tts.generate(text, sid = 2, speed = 1.02f)
+                val audio = tts.generate(text, sid = profile.speakerId, speed = pace.speed)
                 try {
                     if (epoch.get() != id || closed) return@execute
                     prepare(audio.samples, audio.sampleRate)
@@ -93,7 +93,7 @@ internal class NeuralVoiceEngine(private val context: Context) {
         )
         return OfflineTts(config = OfflineTtsConfig(
             model = OfflineTtsModelConfig(kokoro = kokoro, numThreads = 2, debug = false, provider = "cpu"),
-            maxNumSentences = 1, silenceScale = 0.2f
+            maxNumSentences = 2, silenceScale = 0.7f
         ))
     }
 
@@ -112,10 +112,17 @@ internal class NeuralVoiceEngine(private val context: Context) {
                 val a = abs(v)
                 if (a > .98f) clipped++
                 if (a > peak) peak = a
-                pcm[i] = (v.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
             }
             // Reject failed inference producing near-silence or rail-pinned garbage.
             check(peak > 0.015f && clipped.toDouble() / samples.size < .08)
+            // Gentle peak normalization and eight-millisecond fades avoid harsh transitions.
+            // No pitch shifting, compression or synthetic gender/age conversion.
+            val gain = (.88f / peak).coerceIn(.5f, 1.6f)
+            val fade = (sampleRate * .008f).toInt().coerceAtLeast(1)
+            for (i in samples.indices) {
+                val envelope = minOf(1f, i.toFloat() / fade, (samples.lastIndex - i).toFloat() / fade)
+                pcm[i] = (samples[i].times(gain * envelope).coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+            }
             var maxRms = 0f
             for (i in levels.indices) {
                 val start = i * step
@@ -129,7 +136,7 @@ internal class NeuralVoiceEngine(private val context: Context) {
             for (i in levels.indices) levels[i] = (levels[i] / maxRms).coerceIn(0f, 1f)
             val track = AudioTrack.Builder()
                 .setAudioAttributes(AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                 .setAudioFormat(AudioFormat.Builder()
                     .setSampleRate(sampleRate)
