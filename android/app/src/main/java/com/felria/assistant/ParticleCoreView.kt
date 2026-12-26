@@ -188,14 +188,17 @@ internal class ParticleCoreView(context: Context) : View(context) {
                 State.SPEAKING -> amplitude(position) * playbackVolume
             }.coerceIn(0f, 1f)
             if (state == State.SPEAKING && playbackVolume == 0f) energy = 0f
-            else energy += (target - energy) * if (target > energy) .72f else .32f
+            else {
+                val response = kotlin.math.sqrt(target) * .62f + target * .38f
+                energy += (response - energy) * if (response > energy) .84f else .24f
+            }
             onEnergyChanged?.invoke(energy)
             phase = (now % 120000L) / 1000f
             invalidate()
             postDelayed(this, when (state) {
                 State.READY -> 85L
                 State.PREPARING -> 50L
-                State.LISTENING -> 40L
+                State.LISTENING -> 32L
                 State.SPEAKING -> 32L
             })
         }

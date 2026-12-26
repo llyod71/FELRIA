@@ -95,6 +95,7 @@ internal class LocalSpeechStream(
                             val endpoint = TurnEndpoint(pauseMode, started)
                             val multiEndpoint = MultilingualEndpoint(pauseMode, started)
                             val transcript = TurnTranscript()
+                            val candidate = StandbyCandidate()
                             var nextGuard = 0L
                             var nextPartial = 0L
                             var preview = ""
@@ -110,7 +111,7 @@ internal class LocalSpeechStream(
                                 if (cancelled.get()) break
                                 check(n > 0)
                                 var rms = 0f
-                                if (grammar == null) {
+                                run {
                                     var sum = 0.0
                                     for (i in 0 until n) {
                                         val sample = samples[i] / 32768.0
@@ -131,7 +132,16 @@ internal class LocalSpeechStream(
                                     if (end) {
                                         val words = JSONObject(r.result).optString("text").trim().take(500)
                                         if (accept(words)) { result = words; break }
+                                        candidate.reset()
                                         r.reset()
+                                    } else if (now >= nextPartial) {
+                                        nextPartial = now + 150L
+                                        val phrase = JSONObject(r.partialResult).optString("partial").trim().take(500)
+                                        if (candidate.observe(now, if (accept(phrase)) phrase else "", rms)
+                                            && keepRunning() && !cancelled.get()) {
+                                            result = phrase
+                                            break
+                                        }
                                     }
                                     continue
                                 }

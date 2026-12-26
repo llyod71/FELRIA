@@ -29,23 +29,25 @@ internal class TurnEndpoint(private val mode: PauseMode, private val started: Lo
         if (level < gate && partial.isBlank() && !finalized)
             floor = (floor * .95f + level * .05f).coerceIn(.001f, .028f)
         val newWords = partial.isNotBlank() && partial != lastPartial
-        if (newWords || finalized) {
+        if (newWords || (finalized && !hasWords)) {
             hasWords = true
             lastVoice = now
-            if (finalized) finalizedAt = now
+            
         }
         // Audio alone cannot start a recognized turn; noisy environments have a hard limit.
         if (hasWords && level > gate) lastVoice = now
         lastPartial = partial
         if (combined.isNotBlank()) incompletePhrase = unfinished(combined)
         if (!hasWords) return now - started >= 8500L
+        // Credit silence already observed before the recognizer finalized the words.
+        if (finalized) finalizedAt = now
         val quiet = mode.quietMs + if (incompletePhrase) 850L else 0L
-        return now - max(lastVoice, finalizedAt) >= quiet || now - started >= mode.limitMs
+        return (now - lastVoice >= quiet && now - finalizedAt >= 320L) || now - started >= mode.limitMs
     }
 
     private fun unfinished(words: String): Boolean {
         val tail = words.trim().lowercase().trimEnd(',', '.', '!', '?').substringAfterLast(' ')
-        return LiveConversation.isIncomplete(words) || tail in setOf("and", "but", "because", "then", "if", "or", "the", "a", "to",
+        return LiveConversation.isIncomplete(words) || tail in setOf("and", "but", "because", "then", "if", "or", "the", "a", "to", "with", "for", "about", "um", "uh", "or",
             "और", "लेकिन", "क्योंकि", "अगर", "এবং", "কিন্তু", "কারণ", "যদি")
     }
 
@@ -65,4 +67,32 @@ internal class TurnTranscript {
         if (partial.isNotBlank()) (if (text.isNotEmpty()) " " else "") + partial.trim() else "").take(500).trim()
     fun full() = text.toString().trim()
     fun fullLimit() = text.length >= 500
+}
+
+/** A stable partial may prompt the owner to open FELRIA, never authorize an action. */
+internal class StandbyCandidate {
+    private var candidate = ""
+    private var since = 0L
+    private var quietSince = -1L
+    fun reset() { candidate = ""; quietSince = -1L }
+    fun observe(now: Long, acceptedPhrase: String, rms: Float): Boolean {
+        if (acceptedPhrase.isBlank() || acceptedPhrase.contains("[unk]", true)) {
+            reset()
+            return false
+        }
+        if (candidate != acceptedPhrase) {
+            candidate = acceptedPhrase
+            since = now
+            quietSince = -1L
+        }
+        if (rms >= .009f) quietSince = -1L
+        else if (quietSince < 0L) quietSince = now
+        return now - since >= 480L && quietSince >= 0L && now - quietSince >= 320L
+    }
+}
+
+internal fun PauseMode.resumeDelayMs(): Long = when (this) {
+    PauseMode.QUICK -> 320L
+    PauseMode.BALANCED -> 480L
+    PauseMode.PATIENT -> 700L
 }

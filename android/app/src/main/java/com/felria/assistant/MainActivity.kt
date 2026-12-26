@@ -6,6 +6,7 @@ import com.felria.assistant.voice.MultilingualSpeech
 import com.felria.assistant.voice.OwnerVoiceProfile
 import com.felria.assistant.voice.OwnerSpeakerModel
 import com.felria.assistant.voice.SpeakerMatch
+import com.felria.assistant.voice.resumeDelayMs
 import com.felria.assistant.voice.PauseMode
 import com.felria.assistant.voice.MicrophoneLease
 import com.felria.assistant.voice.VoiceAudioFocus
@@ -168,6 +169,7 @@ class MainActivity : Activity() {
     private var voiceTurnSerial = 0L
     private var sessionDeadline = 0L
     private var followupAt = 0L
+    private var silenceRetry = false
     private var turnCount = 0
     private var replyReached = false
     private var voiceContextQuestion: String? = null
@@ -194,7 +196,7 @@ class MainActivity : Activity() {
                     WakeStandby.consume(this@MainActivity, foreground = true)) openVoiceInput()
                 advanceVoiceSession()
             }
-            window.decorView.postDelayed(this, if (voiceTurn == VoiceTurn.IDLE) 900L else 250L)
+            window.decorView.postDelayed(this, if (voiceTurn == VoiceTurn.IDLE) 900L else if (voiceTurn == VoiceTurn.WAITING) 80L else 200L)
         }
     }
     private var firstPrompt = true
@@ -4144,7 +4146,7 @@ class MainActivity : Activity() {
         val dialog = AlertDialog.Builder(this).setTitle(if (advanced) "Start live conversation?" else "Start basic live conversation?")
             .setMessage((if (advanced) "Quick social replies and contextual follow-ups run locally. Broader answers use the installed AI model. " else
                 "Basic live chat works without the 491 MB brain model. It understands a limited set of friendly exchanges, jokes and study follow-ups. Enable the local brain for open-ended questions. ") +
-                "Speak naturally; after a pause FELRIA answers and listens again. Tap Talk while she is replying to interrupt. This mode cannot execute phone commands, access private notes or use online services. If an owner voice profile is enrolled, each captured turn must pass its speaker check. Otherwise nearby speakers can be heard. Stop clears temporary context. Up to 12 turns / 5 minutes while unlocked and visible.")
+                "Speak naturally; after a pause FELRIA answers and listens again. Tap Talk while she is replying to interrupt. This mode cannot execute phone commands, access private notes or use online services. If an owner voice profile is enrolled, each captured turn must pass its speaker check. Otherwise nearby speakers can be heard. After a silent follow-up, listening retries once. Stop clears temporary context. Up to 12 turns / 5 minutes while unlocked and visible.")
             .setPositiveButton(if (advanced) "Start live chat" else "Start basic chat") { _, _ -> beginVoiceConversation(true, true) }
             .setNegativeButton("Cancel", null)
         if (!advanced) dialog.setNeutralButton("Local brain") { _, _ -> showLocalBrain() }
@@ -4273,6 +4275,7 @@ class MainActivity : Activity() {
         stopSpeechPlayback()
         if (multi != null) neuralVoice.unload()
         replyReached = false
+        followupAt = 0L
         voiceTurn = VoiceTurn.LISTENING
         val serial = ++voiceTurnSerial
         voiceCore.listening()
@@ -4316,6 +4319,14 @@ class MainActivity : Activity() {
                 voiceLiveCaption.visibility = View.GONE
                 clearHologramSpeech()
                 if (words.isNullOrBlank()) {
+                    if (liveConversation && conversationEnabled && turnCount > 0 && !silenceRetry &&
+                        reason.startsWith("No speech recognized.") && SystemClock.elapsedRealtime() + 9000L < sessionDeadline &&
+                        activeDialog == null && voiceRepliesEnabled() && PendingResearchQueue.peek() == null) {
+                        silenceRetry = true
+                        lastVoiceStatus = "No words heard • listening once more"
+                        listenVoiceTurn()
+                        return@runOnUiThread
+                    }
                     endVoiceSession(false)
                     lastVoiceStatus = reason
                     refreshVoiceControls()
@@ -4324,6 +4335,7 @@ class MainActivity : Activity() {
                             else "I need a longer, clear sentence to recognize your voice.", publicSpeech = true)
                     }
                 } else if (liveConversation) {
+                    silenceRetry = false
                     acceptLiveTurn(words)
                 } else {
                     voiceTurn = VoiceTurn.REVIEW
@@ -4390,7 +4402,7 @@ class MainActivity : Activity() {
             return
         }
         voiceTurn = VoiceTurn.WAITING
-        if (followupAt == 0L) followupAt = SystemClock.elapsedRealtime() + 700L
+        if (followupAt == 0L) followupAt = SystemClock.elapsedRealtime() + pauseMode().resumeDelayMs()
         if (SystemClock.elapsedRealtime() >= followupAt) {
             followupAt = 0L
             listenVoiceTurn()
@@ -4408,6 +4420,7 @@ class MainActivity : Activity() {
         stream?.stop()
         stream = null
         conversationEnabled = false
+        silenceRetry = false
         val wasLive = liveConversation
         liveConversation = false
         liveDialogue.clear()
