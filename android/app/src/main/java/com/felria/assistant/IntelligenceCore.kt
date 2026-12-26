@@ -95,24 +95,23 @@ internal class IntelligenceClient(private val context: Context, private val netw
     }
     // Verify the gateway's available routes without sending the question, then make
     // exactly one generation request. No retry/failover after a possibly billed call.
-    fun requestAutomatically(question: String): JSONObject {
+    fun requestAutomatically(question: String, selected: IntelligenceProvider? = null): JSONObject {
         require(PublicQueryGuard.allowed(question))
         val status = request(null)
         if (status.has("error")) return status
         val flags = status.optJSONObject("providers")
         if (status.optInt("version") != 1 || flags == null)
             return JSONObject().put("error", "Unexpected gateway response.")
-        val q = question.lowercase(java.util.Locale.ROOT)
-        val order = when {
-            Regex("\\b(code|program|calculate|solve|math|debug|formula)\\b").containsMatchIn(q) ->
-                listOf(IntelligenceProvider.OPENAI, IntelligenceProvider.CLAUDE, IntelligenceProvider.GEMINI)
-            Regex("\\b(write|draft|compare|analy[sz]e|summari[sz]e|poem|story)\\b").containsMatchIn(q) ->
-                listOf(IntelligenceProvider.CLAUDE, IntelligenceProvider.GEMINI, IntelligenceProvider.OPENAI)
-            else -> listOf(IntelligenceProvider.GEMINI, IntelligenceProvider.OPENAI, IntelligenceProvider.CLAUDE)
-        }
+        val order = selected?.let { listOf(it) } ?: CorePlan.order(question)
         val chosen = order.firstOrNull { flags.optBoolean(it.id) }
             ?: return JSONObject().put("error", "No online reasoning route is configured. Configure your gateway.")
-        return request(chosen, question)
+        val expected = status.optJSONObject("models")?.optString(chosen.id) ?: chosen.model
+        if (!CorePlan.validModel(expected)) return JSONObject().put("error", "Unexpected gateway response.")
+        val response = request(chosen, question)
+        if (response.has("error")) return response
+        if (response.optString("provider") != chosen.id || response.optString("model") != expected)
+            return JSONObject().put("error", "Unexpected gateway response.")
+        return response
     }
 
     fun request(provider: IntelligenceProvider?, question: String? = null): JSONObject {
@@ -166,3 +165,4 @@ internal class IntelligenceClient(private val context: Context, private val netw
         }
     }
 }
+

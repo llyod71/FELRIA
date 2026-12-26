@@ -2683,14 +2683,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun reviewAutomaticQuestion(raw: String, language: TalkLanguage) {
+    private fun reviewAutomaticQuestion(raw: String, language: TalkLanguage, selected: IntelligenceProvider? = null) {
         if (!unlocked || !resumed || !versionApproved) return
         if (PrivacyPolicy.networkLocked(this)) {
             reply("Network lockdown is on. Allow reviewed public requests in Privacy shield before asking online reasoning.")
             return
         }
         val question = raw.trim()
-        if (!PublicQueryGuard.allowed(question) || question.any { it.isISOControl() }) {
+        if (LiveConversation.privateCredential(question) || !PublicQueryGuard.allowed(question) || question.any { it.isISOControl() }) {
             reply("Master, I cannot share that question. Try a standalone public question of up to 180 characters, without private details.")
             return
         }
@@ -2702,7 +2702,14 @@ class MainActivity : Activity() {
         }
         // Immutable preview: cancel/edit in the composer rather than silently changing the approved destination.
         presentSensitive(AlertDialog.Builder(this)
-            .setTitle("Approve online question")
+            .setTitle(selected?.label ?: "Automatic • " + CorePlan.order(question).first().label + " preferred")
+            .setNeutralButton("Choose core") { _, _ ->
+                val slots = IntelligenceProvider.values()
+                presentSensitive(AlertDialog.Builder(this).setTitle("One service per question")
+                    .setItems((listOf("Automatic") + slots.map { it.label }).toTypedArray()) { _, i ->
+                        reviewAutomaticQuestion(question, language, slots.getOrNull(i - 1))
+                    }.setNegativeButton("Cancel", null).create())
+            }
             .setMessage("FELRIA selected external reasoning via " + config.origin +
                 ". One configured external service will receive only the public question below. It may retain data or charge your account. No private memory, chat history or audio is sent.\n\n" + question)
             .setNegativeButton("Cancel") { _, _ ->
@@ -2715,7 +2722,8 @@ class MainActivity : Activity() {
                     return@setPositiveButton
                 }
                 cancelWaitingResearch(false)
-                performResearch(ResearchRequest(ResearchKind.INTELLIGENCE, question, language, gatewayOrigin = config.origin))
+                if (selected == null) performResearch(ResearchRequest(ResearchKind.INTELLIGENCE, question, language, gatewayOrigin = config.origin))
+                else runIntelligence(config, question, selected)
             }.create())
     }
 
@@ -2739,11 +2747,16 @@ class MainActivity : Activity() {
         if (::voiceCore.isInitialized && resumed) clearHologramSpeech()
     }
 
-    private fun runIntelligence(config: IntelligenceConfigStore.Config, question: String?) {
+    private fun runIntelligence(config: IntelligenceConfigStore.Config, question: String?, selected: IntelligenceProvider? = null) {
         if (!unlocked || !resumed || !versionApproved || PrivacyPolicy.networkLocked(this)) return
         val network = LiveResearch.network(this)
         if (network == null) {
-            if (question != null) showInternetNeeded(ResearchRequest(ResearchKind.INTELLIGENCE, question,
+            if (selected != null && question != null) {
+                reply("Turn on internet to use the selected core. The question has stayed on this phone.")
+                addAnswerCard(selected.label, "Review this question when connected.", actionTitle = "Review") {
+                    reviewAutomaticQuestion(question, TalkLanguage.detect(question), selected)
+                }
+            } else if (question != null) showInternetNeeded(ResearchRequest(ResearchKind.INTELLIGENCE, question,
                 TalkLanguage.detect(question), gatewayOrigin = config.origin))
             else reply("Master, turn on internet to check the Intelligence connection.")
             return
@@ -2766,7 +2779,7 @@ class MainActivity : Activity() {
         intelligenceDialog = dialog
         present(dialog)
         Thread {
-            val result = try { if (question == null) client.request(null) else client.requestAutomatically(question) }
+            val result = try { if (question == null) client.request(null) else client.requestAutomatically(question, selected) }
                 catch (_: Exception) { org.json.JSONObject().put("error", "Connection failed or timed out. Check the gateway and internet. No automatic retry was made.") }
             runOnUiThread {
                 if (serial != intelligenceSerial || !unlocked || !resumed || !versionApproved || PrivacyPolicy.networkLocked(this)) return@runOnUiThread
@@ -2797,7 +2810,7 @@ class MainActivity : Activity() {
                 } else {
                     val answer = result.optString("answer", "").take(12000)
                     val provider = IntelligenceProvider.values().firstOrNull { it.id == result.optString("provider") }
-                    if (provider == null || result.optString("model") != provider.model || answer.isBlank()) {
+                    if (provider == null || !CorePlan.validModel(result.optString("model")) || answer.isBlank()) {
                         reply("Unexpected gateway response. No answer displayed.")
                         return@runOnUiThread
                     }
@@ -2805,7 +2818,13 @@ class MainActivity : Activity() {
                     transcript.text = question
                     transcript.visibility = View.VISIBLE
                     reply(answer)
-                    addAnswerCard("FELRIA", "", "External AI response · May be inaccurate · No live search")
+                    addAnswerCard(provider.label, "Generated answer • Check important facts", "No live search", actionTitle = "Ask another core") {
+                        val others = IntelligenceProvider.values().filter { it != provider }
+                        presentSensitive(AlertDialog.Builder(this).setTitle("Second opinion")
+                            .setItems(others.map { it.label }.toTypedArray()) { _, index ->
+                                reviewAutomaticQuestion(question, TalkLanguage.detect(question), others[index])
+                            }.setNegativeButton("Cancel", null).create())
+                    }
                 }
             }
         }.start()
