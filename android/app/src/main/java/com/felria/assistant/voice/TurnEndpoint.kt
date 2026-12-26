@@ -29,10 +29,10 @@ internal class TurnEndpoint(private val mode: PauseMode, private val started: Lo
         if (level < gate && partial.isBlank() && !finalized)
             floor = (floor * .95f + level * .05f).coerceIn(.001f, .028f)
         val newWords = partial.isNotBlank() && partial != lastPartial
-        if (newWords || (finalized && !hasWords)) {
+        if (newWords || (finalized && (!hasWords || lastPartial.isBlank() || !combined.endsWith(lastPartial, true)))) {
             hasWords = true
             lastVoice = now
-            
+
         }
         // Audio alone cannot start a recognized turn; noisy environments have a hard limit.
         if (hasWords && level > gate) lastVoice = now
@@ -47,7 +47,7 @@ internal class TurnEndpoint(private val mode: PauseMode, private val started: Lo
 
     private fun unfinished(words: String): Boolean {
         val tail = words.trim().lowercase().trimEnd(',', '.', '!', '?').substringAfterLast(' ')
-        return LiveConversation.isIncomplete(words) || tail in setOf("and", "but", "because", "then", "if", "or", "the", "a", "to", "with", "for", "about", "um", "uh", "or",
+        return words.trim().equals("tell me", true) || LiveConversation.isIncomplete(words) || tail in setOf("and", "but", "because", "then", "if", "or", "the", "a", "to", "with", "for", "about", "um", "uh",
             "और", "लेकिन", "क्योंकि", "अगर", "এবং", "কিন্তু", "কারণ", "যদি")
     }
 
@@ -63,7 +63,7 @@ internal class TurnTranscript {
         if (text.isNotEmpty()) text.append(' ')
         text.append(clean.take(500 - text.length))
     }
-    fun preview(partial: String = ""): String = (text.toString() + 
+    fun preview(partial: String = ""): String = (text.toString() +
         if (partial.isNotBlank()) (if (text.isNotEmpty()) " " else "") + partial.trim() else "").take(500).trim()
     fun full() = text.toString().trim()
     fun fullLimit() = text.length >= 500
