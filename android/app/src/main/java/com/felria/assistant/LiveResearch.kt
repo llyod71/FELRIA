@@ -18,7 +18,7 @@ internal data class WeatherResult(val place: ResearchPlace, val time: String, va
     val current: Double, val low: Double, val high: Double)
 internal data class ReferenceResult(val title: String, val extract: String, val source: String, val pageId: Long = 0L)
 
-internal data class WebResult(val title: String, val description: String, val url: String, val host: String)
+internal data class WebResult(val title: String, val description: String, val url: String, val host: String, val age: String = "")
 internal enum class ResearchKind { WIKIPEDIA, WEB, CITY, WEATHER, BRAVE, INTELLIGENCE }
 internal data class ResearchRequest(val kind: ResearchKind, val query: String, val language: TalkLanguage,
     val place: ResearchPlace? = null, val gatewayOrigin: String? = null)
@@ -119,7 +119,8 @@ internal object LiveResearch {
     fun web(context: Context, network: Network, req: ResearchRequest, token: String): List<WebResult> {
         require(PublicQueryGuard.allowed(req.query) && token.isNotBlank())
         val url = "https://api.search.brave.com/res/v1/web/search?q=" + encode(req.query) +
-            "&count=5&country=IN&text_decorations=false"
+            "&count=10&country=IN&text_decorations=false" +
+            ResearchBrief.window(req.query).let { if (it.isEmpty()) "" else "&freshness=$it" }
         val data = get(context, network, url, token)
         val items = data.optJSONObject("web")?.optJSONArray("results") ?: return emptyList()
         return (0 until items.length()).mapNotNull { i ->
@@ -130,7 +131,7 @@ internal object LiveResearch {
             if (parsed.scheme != "https" || parsed.userInfo != null || link.length > 2048) return@mapNotNull null
             val title = android.text.Html.fromHtml(item.optString("title"), android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim().take(180)
             val description = android.text.Html.fromHtml(item.optString("description"), android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim().take(700)
-            if (title.isBlank()) null else WebResult(title, description, link, host)
-        }.take(5)
+            if (title.isBlank()) null else WebResult(title, description, link, host, item.optString("age").take(40))
+        }.take(10)
     }
 }

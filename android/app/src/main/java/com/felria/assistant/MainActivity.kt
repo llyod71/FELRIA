@@ -1948,7 +1948,7 @@ class MainActivity : Activity() {
                 val approvedQuery = input.text.toString().trim()
                 input.text.clear()
                 if (!unlocked || !resumed || !versionApproved || PrivacyPolicy.networkLocked(this)) return@setPositiveButton
-                if (!PublicQueryGuard.allowed(approvedQuery)) {
+                if (LiveConversation.privateCredential(approvedQuery) || !PublicQueryGuard.allowed(approvedQuery)) {
                     reply(l.text("I blocked that search to protect private information. Try a public topic without personal details.",
                         "निजी जानकारी की सुरक्षा के लिए मैंने यह खोज रोक दी। बिना निजी विवरण का विषय आज़माओ।",
                         "ব্যক্তিগত তথ্য সুরক্ষার জন্য এই অনুসন্ধান আটকেছি। ব্যক্তিগত বিবরণ ছাড়া প্রকাশ্য বিষয় লিখে চেষ্টা করো।"))
@@ -2128,7 +2128,7 @@ class MainActivity : Activity() {
             return
         }
         // Do not interrupt key entry, recording, or a private confirmation dialog.
-        if (activeDialog != null && activeDialog !== waitingDialog) {
+        if (liveConversation || voiceTurn == VoiceTurn.LISTENING || (activeDialog != null && activeDialog !== waitingDialog)) {
             watchConnectivity()
             return
         }
@@ -2249,7 +2249,10 @@ class MainActivity : Activity() {
                             reply(l.text("I couldn't reach the source. I won't invent an answer. Please try again.",
                                 "स्रोत से जानकारी नहीं मिल सकी। मैं अनुमान नहीं लगाऊँगी। फिर कोशिश करो।",
                                 "তথ্যের উৎসে পৌঁছাতে পারিনি। আন্দাজ করে বলব না। আবার চেষ্টা করো।"))
-                            if (request.kind == ResearchKind.WEB || request.kind == ResearchKind.WIKIPEDIA || request.kind == ResearchKind.BRAVE) addWebSearchChoice(request)
+                            if (request.kind in setOf(ResearchKind.WEB, ResearchKind.WIKIPEDIA, ResearchKind.BRAVE, ResearchKind.CITY)) {
+                                addAnswerCard("Search interrupted", "Review the question to retry without typing it again.", actionTitle = "Retry") { askResearch(request) }
+                                if (request.kind != ResearchKind.CITY) addWebSearchChoice(request)
+                            }
                         }
                     }
                 }
@@ -2329,6 +2332,11 @@ class MainActivity : Activity() {
         reply(result.title + ". " + result.extract, publicSpeech = true)
         addAnswerCard(result.title, "", "Wikipedia · Reference extract, not independently verified · CC BY-SA 4.0",
             "Read source") { open(Intent(Intent.ACTION_VIEW, Uri.parse(result.source)), "Opening the reference.") }
+        if (searchCredential.configured()) {
+            addAnswerCard("Compare other sources", "Review the topic before sending it to web search.", actionTitle = "Compare") {
+                askResearch(ResearchRequest(ResearchKind.BRAVE, request.query, l))
+            }
+        }
         if (result.pageId > 0 && result.extract.length >= 40) {
             addAnswerCard("Keep for offline use", "Save this public reference and its source to FELRIA's local knowledge. No AI provider training.",
                 actionTitle = "Save knowledge") {
@@ -2360,11 +2368,22 @@ class MainActivity : Activity() {
     }
 
     private fun showWebResults(results: List<WebResult>, request: ResearchRequest) {
-        reply(if (results.isEmpty()) "No web results matched your search." else "Here are web results for your question.")
-        results.forEach { result ->
-            addAnswerCard(result.title, result.description, "Brave Search · " + result.host,
+        val brief = ResearchBrief.make(request.query, results)
+        val range = when (ResearchBrief.window(request.query)) {
+            "pd" -> "Past 24 hours"
+            "pw" -> "Past week"
+            else -> "All dates"
+        }
+        val checked = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date())
+        reply(brief.text, publicSpeech = true)
+        addAnswerCard("Source comparison", "$range • Retrieved $checked\nHeadlines and search excerpts can be stale or inaccurate. Page age may differ from event time.",
+            actionTitle = "Refresh") { askResearch(request) }
+        brief.sources.forEachIndexed { index, result ->
+            val age = result.age.ifBlank { "Page age unknown" }
+            addAnswerCard("${index + 1}. ${result.title}", result.description, result.host + " • " + age,
                 "Open source") {
-                if (!PrivacyPolicy.networkLocked(this)) open(Intent(Intent.ACTION_VIEW, Uri.parse(result.url)), "Opening the source.")
+                if (unlocked && resumed && versionApproved && !PrivacyPolicy.networkLocked(this))
+                    open(Intent(Intent.ACTION_VIEW, Uri.parse(result.url)), "Opening the source.")
             }
         }
         addWebSearchChoice(request)

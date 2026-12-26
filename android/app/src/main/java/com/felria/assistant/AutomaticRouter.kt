@@ -41,7 +41,7 @@ internal object AutomaticRouter {
         // Explicit Wikipedia requests are respected even if a topic mentions recent events.
         if (q.startsWith("search wikipedia ") || q.startsWith("wikipedia ") ||
             q.startsWith("विकिपीडिया ") || q.startsWith("উইকিপিডিয়া ")) return Route.REFERENCE
-        if (ConversationLanguage.webTopic(q) || fresh.containsMatchIn(q) ||
+        if (ResearchBrief.sports(q) || Regex("""\b(headlines|breaking news)\b|খবর|সংবাদ|समाचार|खबर""").containsMatchIn(q) || ConversationLanguage.webTopic(q) || fresh.containsMatchIn(q) ||
             q.startsWith("search ") || q.startsWith("look up ") || q.startsWith("find information ")) return Route.WEB
         if (creative.containsMatchIn(q)) return Route.REASONING
         if (ConversationLanguage.wikiTopic(q) || reference.containsMatchIn(q)) return Route.REFERENCE
@@ -59,3 +59,4 @@ internal object AutomaticRouter {
         else text.replace(Regex("^(wikipedia|define|explain|describe|what are|what was|what were|who was|who were|where is|when was|when did|give me information about) +"), "").trim()
     }
 }
+
