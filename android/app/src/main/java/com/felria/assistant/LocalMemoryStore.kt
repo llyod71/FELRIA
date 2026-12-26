@@ -51,10 +51,28 @@ internal class LocalMemoryStore(context: Context) {
     @Synchronized
     fun add(note: String) {
         require(note.isNotBlank() && note.length <= 500)
+        require(AdaptiveMemory.safeNote(note))
         val old = read()
+        if (old.any { it.equals(note, ignoreCase = true) }) return
         check(old.size < 100) { "Memory vault full" }
+        write(old + note)
+    }
+
+    @Synchronized
+    fun update(index: Int, expected: String, replacement: String?) {
+        val old = read().toMutableList()
+        check(old.getOrNull(index) == expected) { "Memory changed" }
+        if (replacement == null) old.removeAt(index)
+        else {
+            require(AdaptiveMemory.safeNote(replacement))
+            old[index] = replacement
+        }
+        write(old)
+    }
+
+    private fun write(notes: List<String>) {
         val array = JSONArray()
-        (old + note).forEach { array.put(it) }
+        notes.forEach { array.put(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key(true))
         val ciphertext = cipher.doFinal(array.toString().toByteArray(Charsets.UTF_8))

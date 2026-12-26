@@ -22,11 +22,18 @@ import javax.net.ssl.HttpsURLConnection
 internal object KnowledgeJournal {
     private const val JOB = 47031
     private const val MAX_ENTRIES = 80
-    private const val PERIOD = 12 * 60 * 60 * 1000L
+    private const val PERIOD = 24 * 60 * 60 * 1000L
     private const val ENDPOINT = "https://en.wikipedia.org/w/api.php?action=query&generator=random&grnnamespace=0&grnlimit=1&prop=extracts%7Cinfo&exintro=1&explaintext=1&exchars=700&format=json&formatversion=2"
     private fun settings(ctx: Context) = ctx.getSharedPreferences("knowledge_settings_v1", Context.MODE_PRIVATE)
     private fun file(ctx: Context) = AtomicFile(File(ctx.noBackupFilesDir, "public-knowledge-v1.json"))
     fun enabled(ctx: Context) = settings(ctx).getBoolean("enabled", false)
+    fun category(ctx: Context) = settings(ctx).getString("category", "Science") ?: "Science"
+    fun lastSuccess(ctx: Context) = settings(ctx).getLong("lastSuccess", 0)
+    @Synchronized
+    fun chooseCategory(ctx: Context, name: String) {
+        require(name in LearningTopics.categories.keys || name == "Surprise me")
+        check(settings(ctx).edit().putString("category", name).putInt("cursor", 0).commit())
+    }
 
     @Synchronized
     fun configure(ctx: Context, enable: Boolean): Boolean {
@@ -57,15 +64,19 @@ internal object KnowledgeJournal {
     fun ensureLowPowerSchedule(ctx: Context) {
         if (!enabled(ctx) || PrivacyPolicy.networkLocked(ctx)) return
         val scheduler = ctx.getSystemService(JobScheduler::class.java)
-        if (scheduler.getPendingJob(JOB)?.isRequireCharging != true) configure(ctx, true)
+        if (scheduler.getPendingJob(JOB)?.let { it.isRequireCharging && it.intervalMillis == PERIOD } != true) configure(ctx, true)
     }
 
     @Synchronized
     fun read(ctx: Context): List<JSONObject> {
         val f = file(ctx)
-        val data = try { JSONArray(f.readFully().toString(Charsets.UTF_8)) }
+        val stored = try { f.readFully().toString(Charsets.UTF_8) }
         catch (_: java.io.FileNotFoundException) { return emptyList() }
-        return List(data.length().coerceAtMost(MAX_ENTRIES)) { data.getJSONObject(it) }
+        val legacy = stored.trimStart().startsWith("[")
+        val data = JSONArray(if (legacy) stored else KnowledgeCipher.open(stored))
+        val entries = List(data.length().coerceAtMost(MAX_ENTRIES)) { data.getJSONObject(it) }.filter(::valid)
+        if (legacy) writeAll(ctx, entries) // atomic same-file migration; never discard valid previous records
+        return entries
     }
 
     private fun language(entry: JSONObject): String = entry.optString("language", "en")
@@ -85,6 +96,11 @@ internal object KnowledgeJournal {
     fun save(ctx: Context, entry: JSONObject) {
         if (!enabled(ctx) || PrivacyPolicy.networkLocked(ctx) || Thread.currentThread().isInterrupted) return
         write(ctx, entry)
+        val pref = settings(ctx)
+        if (category(ctx) == entry.optString("collectionCategory")) {
+            pref.edit().putInt("cursor", (pref.getInt("cursor", 0) + 1) % 1000000)
+                .putLong("lastSuccess", System.currentTimeMillis()).apply()
+        }
     }
 
     /** Explicit owner action after inspecting an actual public Wikipedia reference. */
@@ -102,15 +118,27 @@ internal object KnowledgeJournal {
 
     private fun write(ctx: Context, entry: JSONObject) {
         require(valid(entry))
-        val old = read(ctx).filter { valid(it) &&
-            !(it.optLong("pageId") == entry.optLong("pageId") && language(it) == language(entry)) }
-        val list = (listOf(entry) + old).take(MAX_ENTRIES)
+        val old = read(ctx)
+        // An unchanged revision is not new knowledge. Keep its original collection date.
+        val unchanged = old.firstOrNull { it.optString("source") == entry.optString("source") &&
+            language(it) == language(entry) && it.optString("extract") == entry.optString("extract") }
+        if (unchanged != null) {
+            unchanged.put("checkedAt", System.currentTimeMillis())
+            writeAll(ctx, old)
+            return
+        }
+        val remaining = old.filterNot { it.optLong("pageId") == entry.optLong("pageId") && language(it) == language(entry) }
+        writeAll(ctx, (listOf(entry) + remaining).take(MAX_ENTRIES))
+    }
+
+    private fun writeAll(ctx: Context, list: List<JSONObject>) {
         val data = JSONArray()
         list.forEach { data.put(it) }
+        val sealed = KnowledgeCipher.seal(data.toString()).toByteArray(Charsets.UTF_8)
         val f = file(ctx)
         val out = f.startWrite()
         try {
-            out.write(data.toString().toByteArray(Charsets.UTF_8))
+            out.write(sealed)
             f.finishWrite(out)
         } catch (e: Exception) {
             f.failWrite(out)
@@ -124,8 +152,18 @@ internal object KnowledgeJournal {
         val now = System.currentTimeMillis()
         return read(ctx).firstOrNull {
             valid(it) && language(it) == requested.code &&
-                KnowledgeLookup.matches(canonical, topic, it.optString("title"), it.optLong("retrievedAt"), now)
+                KnowledgeLookup.matches(canonical, topic, it.optString("title"), it.optLong("checkedAt", it.optLong("retrievedAt")), now)
         }
+    }
+
+    @Synchronized
+    fun search(ctx: Context, query: String): List<JSONObject> = read(ctx).filter {
+        KnowledgeLookup.searchTitle(query, it.optString("title"))
+    }.take(8)
+
+    @Synchronized
+    fun forget(ctx: Context, source: String) {
+        writeAll(ctx, read(ctx).filterNot { it.optString("source") == source })
     }
 
     fun hasUnread(ctx: Context): Boolean {
@@ -145,7 +183,13 @@ internal object KnowledgeJournal {
 
     fun fetch(context: Context, network: Network): JSONObject {
         check(!PrivacyPolicy.networkLocked(context) && !Thread.currentThread().isInterrupted)
-        val connection = network.openConnection(URL(ENDPOINT)) as HttpsURLConnection
+        val group = category(context)
+        val topic = LearningTopics.next(group, settings(context).getInt("cursor", 0))
+        val endpoint = if (topic == null) ENDPOINT else
+            "https://en.wikipedia.org/w/api.php?action=query&redirects=1&titles=" +
+                java.net.URLEncoder.encode(topic, "UTF-8") +
+                "&prop=extracts%7Cinfo&exintro=1&explaintext=1&exchars=700&format=json&formatversion=2"
+        val connection = network.openConnection(URL(endpoint)) as HttpsURLConnection
         connection.connectTimeout = 10000
         connection.readTimeout = 15000
         connection.instanceFollowRedirects = false
@@ -173,10 +217,11 @@ internal object KnowledgeJournal {
             val title = page.getString("title").trim().take(180)
             val extract = page.getString("extract").trim().take(700)
             check(pageId > 0 && rev > 0 && title.isNotBlank() && extract.length >= 40)
+            check(!page.has("missing") && page.optInt("ns", -1) == 0)
             return JSONObject().put("pageId", pageId).put("title", title).put("extract", extract)
                 .put("source", "https://en.wikipedia.org/w/index.php?oldid=" + rev).put("language", "en")
                 .put("license", "CC BY-SA 4.0 (see article/history for attribution and applicable terms)")
-                .put("retrievedAt", System.currentTimeMillis())
+                .put("retrievedAt", System.currentTimeMillis()).put("collectionCategory", group)
         } finally { connection.disconnect() }
     }
 }
