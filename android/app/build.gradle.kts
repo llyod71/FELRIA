@@ -64,8 +64,8 @@ android {
         applicationId = "com.felria.assistant"
         minSdk = 31
         targetSdk = 34
-        versionCode = 43
-        versionName = "0.34.0"
+        versionCode = 44
+        versionName = "0.35.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

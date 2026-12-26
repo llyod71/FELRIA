@@ -1201,6 +1201,39 @@ class MainActivity : Activity() {
             else if (!tryLocalAnswer(question, l)) offerLocalBrain("Install and enable the local brain to answer this on your phone.")
             return
         }
+        if (command in listOf("remember this", "remember that", "save this conversation", "save last exchange", "remember our conversation")) {
+            transcript.text = "Private memory review"
+            reviewRecentMemory()
+            return
+        }
+        if (command.startsWith("remember this ") || command.startsWith("remember this:")) {
+            transcript.text = "Private memory review"
+            val note = raw.replaceFirst(Regex("""(?i)^.*?remember\s+this[\s:,-]+"""), "").trim()
+            confirmMemory(note)
+            return
+        }
+        if (command in listOf("forget this", "forget that", "forget a note", "manage memories", "show memories", "search memories")) {
+            transcript.text = "Private memory"
+            showMemory()
+            return
+        }
+        if (command.startsWith("forget ") && !LiveConversation.clearRequested(command) &&
+            !command.startsWith("forget knowledge ")) {
+            transcript.text = "Private memory"
+            val filter = command.removePrefix("forget ").removePrefix("about ").trim()
+            if (AdaptiveMemory.sensitiveQuery(filter)) reply("I can't search for sensitive details.")
+            else showMemory("All",filter)
+            return
+        }
+        if (command in listOf("show my routines","show my dates","show my preferences","show saved chats")) {
+            showMemory(when(command) {
+                "show my routines" -> "Routines"
+                "show my dates" -> "Dates"
+                "show my preferences" -> "Preferences"
+                else -> "Chats"
+            })
+            return
+        }
         if (handleTaskCommand(command, raw)) return
         if (runExpandedCommand(command, raw)) return
         if (handleAdaptiveCommand(command, raw, l)) return
@@ -1323,7 +1356,7 @@ class MainActivity : Activity() {
             reply("I couldn't open the private vault. No data was sent online.")
             return true
         }
-        if (notes.isEmpty() && !explicit) return false
+        if (notes.isEmpty() && !explicit && !command.startsWith("when is my ") && !command.startsWith("when do i usually ")) return false
         if (notes.isEmpty()) reply("I haven't saved a matching memory, Master. Say Remember that, followed by a fact or preference.")
         else {
             reply(language.text("From your saved memories: ", "तुम्हारी सहेजी हुई यादों से: ", "তোমার সংরক্ষিত স্মৃতি থেকে: ") +
@@ -2925,13 +2958,14 @@ class MainActivity : Activity() {
             return
         }
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Save private memory?")
+            .setTitle(if (note.startsWith("Chat • You — ")) "Save this local excerpt?" else "Save private memory?")
             .setMessage("This note will be encrypted on your phone. It can be recalled offline and, if personalization is on, used by the local brain. Never save credentials.\n\n" + note)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
                 if (!unlocked || !resumed) return@setPositiveButton
                 try {
                     memory.add(note)
+                    brainHistory.clear(); localDialogue.reset()
                     reply("Memory saved on your device.")
                 } catch (_: Exception) {
                     reply("Memory could not be saved. Existing notes were not overwritten.")
@@ -2940,7 +2974,17 @@ class MainActivity : Activity() {
         presentSensitive(dialog.create())
     }
 
-    private fun showMemory() {
+    private fun reviewRecentMemory() {
+        if (!unlocked || !versionApproved || !resumed) return
+        val note = MemoryIndex.exchange(brainHistory.lastQuestion(),brainHistory.lastAnswer())
+        if (note == null) {
+            reply("No eligible recent local exchange. Type Remember that followed by a short note instead.")
+            return
+        }
+        confirmMemory(note)
+    }
+
+    private fun showMemory(group: String = "All", filter: String = "") {
         if (!unlocked || !resumed || !versionApproved) return
         try {
             val notes = memory.read()
@@ -2955,8 +2999,33 @@ class MainActivity : Activity() {
                 showMemory()
             })
             box.addView(secondaryButton("Add private note") { editMemory(null, "") })
+            box.addView(secondaryButton("Review last local exchange") { reviewRecentMemory() })
+            box.addView(leftLabel("Review the latest short local chat before saving. Text may be shortened. Live chat is excluded. Groups use keywords and may overlap.", 12f, muted))
+            box.addView(secondaryButton("Group • $group") {
+                presentSensitive(AlertDialog.Builder(this).setTitle("Filter memories")
+                    .setItems(MemoryIndex.groups.toTypedArray()) { _, i -> showMemory(MemoryIndex.groups[i],filter) }
+                    .setNegativeButton("Cancel",null).create())
+            })
+            val search = ProtectedEditText(this).apply {
+                hint = "Find a saved word or topic"
+                setSingleLine(true)
+                filters = arrayOf(InputFilter.LengthFilter(100))
+                imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                protectPrivateInput(this)
+                setText(filter)
+            }
+            box.addView(search)
+            box.addView(secondaryButton("Search on this phone") {
+                val q = search.text.toString().trim()
+                if (AdaptiveMemory.sensitiveQuery(q)) search.error = "Use a non-sensitive topic"
+                else showMemory(group,q)
+            })
+            if (filter.isNotEmpty() || group != "All") box.addView(secondaryButton("Show all memories") { showMemory() })
+            val matches = MemoryIndex.indices(notes,group,filter)
+            box.addView(leftLabel("${matches.size} matching notes • Select a note to edit or forget it.",13f,muted))
             if (notes.isEmpty()) box.addView(leftLabel("Try: Remember that my favourite colour is emerald.", 14f, muted))
-            notes.forEachIndexed { index, note ->
+            matches.forEach { index ->
+                val note = notes[index]
                 box.addView(secondaryButton(note) { editMemory(index, note) }.apply {
                     setSingleLine(false)
                     maxLines = 4
@@ -2966,8 +3035,8 @@ class MainActivity : Activity() {
             val scroll = android.widget.ScrollView(this).apply { addView(box) }
             presentSensitive(AlertDialog.Builder(this).setTitle("Private memory")
                 .setView(scroll).setPositiveButton("Close", null)
-                .setNegativeButton("Clear all") { _, _ ->
-                    presentSensitive(AlertDialog.Builder(this).setTitle("Delete all private notes?")
+                .setNegativeButton("Clear entire vault") { _, _ ->
+                    presentSensitive(AlertDialog.Builder(this).setTitle("Delete all private notes, including hidden ones?")
                         .setMessage("This cannot be undone. Public knowledge is separate.")
                         .setNegativeButton("Cancel", null)
                         .setPositiveButton("Delete") { _, _ ->

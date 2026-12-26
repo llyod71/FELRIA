@@ -11,7 +11,7 @@ internal object AdaptiveMemory {
     private val controls = Regex("[\\p{Cc}\\p{Cf}]")
     private val stop = setOf("i","me","my","mine","a","an","the","you","your","is","am","are","was","were","of","to","in","for","with","and","or","what","who","when","where","how","do","does","did","tell","remember","recall","about","please","that","this","felria","hey","can","would","should","like","write","create","make","give","know","some","it","on","have","has")
     private fun norm(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
-        .replace("favorite", "favourite").replace(Regex("[^\\p{L}\\p{M}\\p{N}]+"), " ").trim()
+        .replace("favorite", "favourite").replace("color", "colour").replace(Regex("[^\\p{L}\\p{M}\\p{N}]+"), " ").trim()
     private fun tokens(s: String) = norm(s).split(' ').filter { it.length >= 2 && it !in stop }.toSet()
     fun safeNote(note: String): Boolean = note.isNotBlank() && note.length <= 500 &&
         !secret.containsMatchIn(note) && !number.containsMatchIn(note) && !mail.containsMatchIn(note) &&
@@ -21,7 +21,7 @@ internal object AdaptiveMemory {
     /** Explicit recall or supported natural-language queries; no fuzzy guessing of values. */
     fun recallQuery(q: String): String? {
         val n = norm(q)
-        val prefix = listOf("what do you remember about ", "what did i tell you about ", "do you remember my ",
+        val prefix = listOf("when is my ", "when was my ", "when do i usually ", "what is my usual ", "what do you remember about ", "what did i tell you about ", "do you remember my ",
             "recall my ", "recall ", "what is my ", "what are my ", "what was my ", "who is my ",
             "what do i like about ", "what is my favourite ", "whats my ")
         if (sensitiveQuery(q)) return null
