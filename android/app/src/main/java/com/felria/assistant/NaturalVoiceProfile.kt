@@ -38,7 +38,8 @@ internal object NaturalSpeechPlan {
             .replace(Regex("[.]{2,}"), ".")
         if (normalized.isBlank()) return emptyList()
         val result = ArrayList<Segment>(MAX_SEGMENTS)
-        val gentle = adaptive && Regex("\\b(sorry|take your time|that sounds difficult|i hear you|no rush|stress|worried)\\b", RegexOption.IGNORE_CASE).containsMatchIn(normalized)
+        val gentlePattern = Regex("\\b(sorry|take your time|that sounds difficult|i hear you|no rush|stress|worried)\\b", RegexOption.IGNORE_CASE)
+        val brightPattern = Regex("\\b(great|wonderful|lovely|nice work|well done|congratulations|fantastic|excellent)\\b", RegexOption.IGNORE_CASE)
         var rest = normalized
         while (rest.isNotBlank() && result.size < MAX_SEGMENTS) {
             val last = result.size == MAX_SEGMENTS - 1
@@ -57,8 +58,10 @@ internal object NaturalSpeechPlan {
                 rest = rest.drop(n).trimStart()
             }
             val spoken = if (last && rest.isNotBlank()) phrase.trimEnd(',', ':', ';', '.', '?', '!') + ". " + REMAINDER else phrase
+            val gentle = adaptive && gentlePattern.containsMatchIn(phrase)
+            val bright = adaptive && brightPattern.containsMatchIn(phrase)
             val pause = if (rest.isBlank() || last) 0L else when (phrase.lastOrNull()) {
-                '.', '?', '!' -> if (gentle) 240L else 150L
+                '.', '?', '!' -> if (gentle) 260L else if (bright) 120L else 180L
                 ';', ':' -> 110L
                 ',' -> 80L
                 else -> 35L
@@ -66,6 +69,7 @@ internal object NaturalSpeechPlan {
             val emphasis = when {
                 !adaptive -> 1f
                 gentle -> .96f
+                bright -> 1.035f
                 phrase.endsWith('!') -> 1.025f
                 phrase.endsWith('?') -> .98f
                 else -> 1f

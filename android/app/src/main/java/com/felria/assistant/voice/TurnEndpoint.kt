@@ -1,6 +1,7 @@
 package com.felria.assistant.voice
 
 import kotlin.math.max
+import com.felria.assistant.LiveConversation
 
 /** Bounded, offline endpoint detection. RMS is a heuristic, not emotion recognition. */
 internal enum class PauseMode(val label: String, val quietMs: Long, val limitMs: Long) {
@@ -44,7 +45,7 @@ internal class TurnEndpoint(private val mode: PauseMode, private val started: Lo
 
     private fun unfinished(words: String): Boolean {
         val tail = words.trim().lowercase().trimEnd(',', '.', '!', '?').substringAfterLast(' ')
-        return tail in setOf("and", "but", "because", "then", "if", "or", "the", "a", "to",
+        return LiveConversation.isIncomplete(words) || tail in setOf("and", "but", "because", "then", "if", "or", "the", "a", "to",
             "और", "लेकिन", "क्योंकि", "अगर", "এবং", "কিন্তু", "কারণ", "যদি")
     }
 
