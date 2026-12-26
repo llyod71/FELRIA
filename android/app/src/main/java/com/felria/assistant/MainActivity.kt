@@ -2,6 +2,7 @@ package com.felria.assistant
 
 import android.app.Activity
 import com.felria.assistant.voice.LocalSpeechStream
+import com.felria.assistant.voice.PauseMode
 import com.felria.assistant.voice.MicrophoneLease
 import com.felria.assistant.voice.VoiceAudioFocus
 import com.felria.assistant.voice.WakeStandby
@@ -108,6 +109,10 @@ class MainActivity : Activity() {
     private var neuralPlayback: NeuralVoiceEngine.PreparedSpeech? = null
     private var neuralQueued: NeuralVoiceEngine.PreparedSpeech? = null
     private var neuralPoll: Runnable? = null
+    private var neuralGap: Runnable? = null
+    private var lastFirstAudioMs: Long? = null
+    private var lastMicReadyMs: Long? = null
+    private var lastVoiceStatus = "Voice session ready"
     private var neuralTimeout: Runnable? = null
     private var neuralSerial = 0L
     private var neuralBackoffUntil = 0L
@@ -152,6 +157,11 @@ class MainActivity : Activity() {
     private lateinit var standbyButton: Button
     private lateinit var standbyStatus: TextView
     private lateinit var voiceLoopStatus: TextView
+    private lateinit var voiceLiveCaption: TextView
+    private lateinit var voiceMicButton: Button
+    private fun pauseMode() = PauseMode.fromKey(voicePrefs.getString("pause_mode_v2", null))
+    private fun liveCaptions() = voicePrefs.getBoolean("live_captions_v2", true)
+    private fun adaptiveProsody() = voicePrefs.getBoolean("adaptive_prosody_v2", true)
     private val focus by lazy { VoiceAudioFocus(this) { endVoiceSession(true); stopSpeechPlayback() } }
     private val voiceTicker = object : Runnable {
         override fun run() {
@@ -242,7 +252,9 @@ class MainActivity : Activity() {
                         override fun onStart(utteranceId: String?) {
                             runOnUiThread {
                                 if (utteranceId != null && activeTtsId == utteranceId && unlocked && resumed)
-                                    showHologramSpeech("offline", null)
+                                    showHologramSpeech("offline", null).also {
+                                        if (::hologramStatus.isInitialized) hologramStatus.text = "SYSTEM VOICE • NO LEVEL DATA"
+                                    }
                             }
                         }
                         override fun onDone(utteranceId: String?) = finish(utteranceId, false)
@@ -613,6 +625,13 @@ class MainActivity : Activity() {
         heroPanel.addView(energyTrack, LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(9) })
         voiceLoopStatus = label("Voice session ready", 12f, muted)
         heroPanel.addView(voiceLoopStatus, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        voiceLiveCaption = leftLabel("", 14f, Color.WHITE).apply {
+            background = rounded(secondarySurface, dp(12))
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
+            visibility = View.GONE
+        }
+        heroPanel.addView(voiceLiveCaption, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         loopButton = secondaryButton("Start conversation") {
             if (voiceTurn != VoiceTurn.IDLE) endVoiceSession(true) else showConversationMode()
         }
@@ -647,6 +666,8 @@ class MainActivity : Activity() {
         neural.addView(neuralInfo)
         neural.addView(leftLabel("Local neural speech • Choose a voice and pace", 12f, muted),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+        neural.addView(secondaryButton("Voice intelligence • pause & speaking controls") { showVoiceIntelligence() },
+            LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
         neural.addView(secondaryButton("Fix / test live speech") { showVoiceHealth() },
             LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
         neural.addView(secondaryButton("Choose voice & pace") { showVoiceStudio() },
@@ -721,6 +742,7 @@ class MainActivity : Activity() {
             dashboardTile("◌", "Offline speech models", "Speech recognition") { openOfflineSpeechLab() },
             dashboardTile("◉", "Hey FELRIA", "Background wake standby") { showBackgroundWake() },
             dashboardTile("◌", "Voice conversation", "Follow-up turns with review") { showConversationMode() },
+            dashboardTile("◖", "Voice intelligence", "Live captions, pause and expression") { showVoiceIntelligence() },
             dashboardTile("◎", "Calibrate wake phrase", "Foreground practice & alias") { showWakeSetup() },
             dashboardTile("◎", "Owner voice practice", "Local practice recordings") { openVoicePractice() },
             dashboardTile("✦", "Learning center", "Offline knowledge & learning schedule") { showLearningCenter() },
@@ -754,6 +776,7 @@ class MainActivity : Activity() {
         listOf(
             dashboardTile("◉", "System assistant", "Default assistant setup") { showSystemAssistantSettings() },
             dashboardTile("◖", "Voice studio", "Neural voice, pace & live test") { showVoiceStudio() },
+            dashboardTile("◉", "Voice intelligence", "Listening and speaking preferences") { showVoiceIntelligence() },
             dashboardTile("◖", "Android fallback voice", "Choose an installed offline voice") { showVoiceOptions() },
             dashboardTile("✦", "Local brain", "Download, test and manage private AI") { showLocalBrain() },
             dashboardTile("✦", "Intelligence connection", "Manage external reasoning access") { showIntelligence() },
@@ -773,8 +796,8 @@ class MainActivity : Activity() {
 
         composerPanel = glassPanel(9, 19)
         val inputRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val mic = secondaryButton("Mic") { openVoiceInput() }.apply { contentDescription = "Tap to speak" }
-        inputRow.addView(mic, LinearLayout.LayoutParams(dp(48), dp(44)).apply { rightMargin = dp(6) })
+        voiceMicButton = secondaryButton("Mic") { openVoiceInput() }.apply { contentDescription = "Tap to speak" }
+        inputRow.addView(voiceMicButton, LinearLayout.LayoutParams(dp(59), dp(44)).apply { rightMargin = dp(6) })
         field = ProtectedEditText(this).apply {
             hint = "Ask FELRIA..."
             setHintTextColor(muted)
@@ -1110,6 +1133,9 @@ class MainActivity : Activity() {
         val original = AutomaticRouter.command(ConversationLanguage.canonical(raw))
         val command = ConversationLanguage.resolve(original)
         val l = replyLanguage
+        if (command in listOf("voice intelligence", "voice settings", "speech settings")) {
+            showVoiceIntelligence(); return
+        }
         if (command in listOf("local brain", "local intelligence", "offline ai", "manage local model")) {
             showLocalBrain(); return
         }
@@ -3158,6 +3184,49 @@ class MainActivity : Activity() {
             }.setNegativeButton("Close", null).create())
     }
 
+    private fun showVoiceIntelligence() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val box = vertical().apply { setPadding(dp(18), dp(10), dp(18), dp(12)) }
+        box.addView(leftLabel("Listening", 17f, Color.WHITE, true))
+        box.addView(leftLabel("Local streaming recognition keeps your words together across pauses. Tap Done to finish; review is always required.", 13f, muted))
+        box.addView(secondaryButton("Pause tolerance: " + pauseMode().label) { choosePauseMode() })
+        box.addView(secondaryButton("Language: " + preferredInputModel().label) { openOfflineSpeechLab() })
+        box.addView(secondaryButton(if (liveCaptions()) "Live captions: ON" else "Live captions: OFF") {
+            voicePrefs.edit().putBoolean("live_captions_v2", !liveCaptions()).apply()
+            showVoiceIntelligence()
+        })
+        box.addView(leftLabel("Speaking", 17f, Color.WHITE, true))
+        box.addView(secondaryButton(if (adaptiveProsody()) "Adaptive speech pacing: ON" else "Adaptive speech pacing: OFF") {
+            voicePrefs.edit().putBoolean("adaptive_prosody_v2", !adaptiveProsody()).apply()
+            showVoiceIntelligence()
+        })
+        box.addView(leftLabel("Uses punctuation and conversational wording, not an emotion diagnosis. Local neural audio drives the hologram; Android fallback has no measured level.", 13f, muted))
+        box.addView(secondaryButton("Voice health & audio test") { showVoiceHealth() })
+        box.addView(secondaryButton("Start reviewed voice conversation") {
+            activeDialog?.dismiss()
+            beginVoiceConversation(true)
+        })
+        box.addView(leftLabel("Session diagnostics", 17f, Color.WHITE, true))
+        box.addView(leftLabel("Last microphone ready: " + (lastMicReadyMs?.let { "${it} ms" } ?: "not tested") +
+            "\nLast neural playback start: " + (lastFirstAudioMs?.let { "${it} ms" } ?: "not tested") +
+            "\nTimings are measured in this app session, not audio latency benchmarks.", 13f, muted))
+        val scroll = android.widget.ScrollView(this).apply { addView(box) }
+        present(AlertDialog.Builder(this).setTitle("Voice intelligence").setView(scroll).setPositiveButton("Close", null).create())
+    }
+
+    private fun choosePauseMode() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val choices = PauseMode.values()
+        present(AlertDialog.Builder(this).setTitle("How long should I wait?")
+            .setItems(choices.map { it.label }.toTypedArray()) { _, i ->
+                if (unlocked && resumed && versionApproved) {
+                    endVoiceSession(true)
+                    voicePrefs.edit().putString("pause_mode_v2", choices[i].name).apply()
+                    showVoiceIntelligence()
+                }
+            }.setNegativeButton("Cancel", null).create())
+    }
+
     private fun showVoiceStudio() {
         if (!unlocked || !resumed || !versionApproved) return
         val installed = NeuralVoiceModel.installed(this)
@@ -3166,7 +3235,8 @@ class MainActivity : Activity() {
             "Pace: " + currentVoicePace().label,
             if (installed) "Generate live test sentence" else "Install local neural voice",
             if (systemVoiceAllowed()) "System fallback for public replies: ON" else "System fallback for public replies: OFF",
-            "Manage verified model"
+            "Manage verified model",
+            "Voice intelligence • conversational pacing"
         )
         present(AlertDialog.Builder(this).setTitle("FELRIA • Voice studio")
             .setItems(items) { _, choice ->
@@ -3180,6 +3250,7 @@ class MainActivity : Activity() {
                         showVoiceStudio()
                     }
                     4 -> showNeuralVoiceSetup()
+                    5 -> showVoiceIntelligence()
                 }
             }.setNegativeButton("Close", null).create())
     }
@@ -3511,8 +3582,18 @@ class MainActivity : Activity() {
 
     private fun openVoiceInput() {
         if (!unlocked || !resumed || !versionApproved) return
-        // Explicit tap is also barge-in: stop speech, release output focus, then listen.
-        beginVoiceConversation(false)
+        // Tap during listening to finalize, or during speech to interrupt safely.
+        // No overlapping microphone capture while FELRIA is talking.
+        if (voiceTurn == VoiceTurn.LISTENING && stream != null) {
+            stream?.finish()
+            if (::voiceLiveCaption.isInitialized) {
+                voiceLiveCaption.text = "Finishing your words…"
+                voiceLiveCaption.visibility = View.VISIBLE
+            }
+            return
+        }
+        val keepConversation = conversationEnabled && voiceTurn != VoiceTurn.REVIEW
+        beginVoiceConversation(keepConversation)
     }
 
     private fun refreshVoiceControls() {
@@ -3520,8 +3601,8 @@ class MainActivity : Activity() {
         if (::standbyButton.isInitialized) standbyButton.text =
             if (WakeStandby.active()) "Stop wake standby" else "Enable wake standby"
         if (::voiceLoopStatus.isInitialized) voiceLoopStatus.text = when (voiceTurn) {
-            VoiceTurn.IDLE -> "Voice session ready"
-            VoiceTurn.LISTENING -> "Listening locally • automatic pause detection"
+            VoiceTurn.IDLE -> lastVoiceStatus
+            VoiceTurn.LISTENING -> "Listening locally • tap Done or pause"
             VoiceTurn.REVIEW -> "Microphone off • review your words"
             VoiceTurn.THINKING -> "Processing your approved request"
             VoiceTurn.SPEAKING -> "Replying • tap Mic to interrupt"
@@ -3529,6 +3610,18 @@ class MainActivity : Activity() {
         }
         if (::loopButton.isInitialized) loopButton.text =
             if (voiceTurn == VoiceTurn.IDLE) "Start conversation" else "Stop voice session"
+        if (::voiceMicButton.isInitialized) {
+            voiceMicButton.text = when (voiceTurn) {
+                VoiceTurn.LISTENING -> "Done"
+                VoiceTurn.SPEAKING, VoiceTurn.THINKING, VoiceTurn.WAITING -> "Talk"
+                else -> "Mic"
+            }
+            voiceMicButton.contentDescription = when (voiceTurn) {
+                VoiceTurn.LISTENING -> "Finish speech and review"
+                VoiceTurn.SPEAKING, VoiceTurn.THINKING -> "Interrupt and talk"
+                else -> "Tap to speak"
+            }
+        }
     }
 
     private fun showMicBusy() {
@@ -3594,7 +3687,7 @@ class MainActivity : Activity() {
     private fun showConversationMode() {
         if (!unlocked || !resumed || !versionApproved) return
         present(AlertDialog.Builder(this).setTitle("Voice conversation")
-            .setMessage("Have up to five voice turns over two minutes. FELRIA listens for a pause, shows your words for approval, replies, then listens again when it is safe. Public questions still require separate approval. Tap Stop or Mic to interrupt. Leaving the app stops the conversation.")
+            .setMessage("Have up to five voice turns over three minutes. FELRIA collects sentence parts until a natural pause or Done, shows your words for approval, replies, then listens again when it is safe. Public questions still require separate approval. Tap Stop or Mic to interrupt. Leaving the app stops the conversation.")
             .setPositiveButton("Start") { _, _ -> beginVoiceConversation(true) }
             .setNegativeButton("Cancel", null).create())
     }
@@ -3610,6 +3703,7 @@ class MainActivity : Activity() {
         cancelIntelligence()
         cancelResearch()
         WakeStandby.stop(this)
+        lastVoiceStatus = "Preparing microphone…"
         val request = ++voiceTurnSerial
         val deadline = SystemClock.elapsedRealtime() + 5000L
         fun prepare() {
@@ -3626,7 +3720,7 @@ class MainActivity : Activity() {
             }
             if (!ensureMicPermission { beginVoiceConversation(continuous) }) return
             conversationEnabled = continuous
-            sessionDeadline = SystemClock.elapsedRealtime() + 120000L
+            sessionDeadline = SystemClock.elapsedRealtime() + 180000L
             turnCount = 0
             navigateAssistant("chat")
             listenVoiceTurn()
@@ -3651,18 +3745,37 @@ class MainActivity : Activity() {
         headerVoiceState.text = "● Listening"
         hologramStatus.text = "LISTENING"
         refreshVoiceControls()
-        stream = LocalSpeechStream(applicationContext, model, limitMs = 14000L,
+        val mode = pauseMode()
+        val begin = SystemClock.elapsedRealtime()
+        voiceLiveCaption.text = "Preparing offline speech…"
+        voiceLiveCaption.visibility = View.VISIBLE
+        stream = LocalSpeechStream(applicationContext, model, limitMs = mode.limitMs,
             keepRunning = { checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
+            pauseMode = mode,
+            onReady = { runOnUiThread {
+                if (serial == voiceTurnSerial && unlocked && resumed && voiceTurn == VoiceTurn.LISTENING) {
+                    lastMicReadyMs = SystemClock.elapsedRealtime() - begin
+                    voiceLiveCaption.text = "Listening • " + model.label
+                }
+            } },
+            onPartial = { words -> runOnUiThread {
+                if (serial == voiceTurnSerial && unlocked && resumed && voiceTurn == VoiceTurn.LISTENING && liveCaptions()) {
+                    voiceLiveCaption.text = words.ifBlank { "Listening…" }
+                }
+            } },
             onLevel = { energy -> runOnUiThread {
                 if (serial == voiceTurnSerial && unlocked && resumed && voiceTurn == VoiceTurn.LISTENING) voiceCore.inputLevel(energy)
             } },
             onComplete = { words, reason -> runOnUiThread {
                 if (serial != voiceTurnSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) return@runOnUiThread
                 stream = null
+                voiceLiveCaption.text = ""
+                voiceLiveCaption.visibility = View.GONE
                 clearHologramSpeech()
                 if (words.isNullOrBlank()) {
                     endVoiceSession(false)
-                    if (::voiceLoopStatus.isInitialized) voiceLoopStatus.text = reason
+                    lastVoiceStatus = reason
+                    refreshVoiceControls()
                 } else {
                     voiceTurn = VoiceTurn.REVIEW
                     refreshVoiceControls()
@@ -3716,7 +3829,7 @@ class MainActivity : Activity() {
             return
         }
         if (!replyReached || voiceTurn !in setOf(VoiceTurn.THINKING, VoiceTurn.SPEAKING, VoiceTurn.WAITING)) return
-        if (activeTtsId != null || localVoice != null || neuralPending || neuralPlayback != null) {
+        if (activeTtsId != null || localVoice != null || neuralPending || neuralPlayback != null || neuralGap != null) {
             voiceTurn = VoiceTurn.SPEAKING
             followupAt = 0L
             return
@@ -3737,6 +3850,11 @@ class MainActivity : Activity() {
 
     private fun endVoiceSession(stopOutput: Boolean) {
         val wasActive = voiceTurn != VoiceTurn.IDLE || stream != null
+        lastVoiceStatus = "Voice session ready"
+        if (::voiceLiveCaption.isInitialized) {
+            voiceLiveCaption.text = ""
+            voiceLiveCaption.visibility = View.GONE
+        }
         voiceTurnSerial++
         stream?.stop()
         stream = null
@@ -4279,6 +4397,8 @@ class MainActivity : Activity() {
         neuralPending = false
         neuralPoll?.let { window.decorView.removeCallbacks(it) }
         neuralPoll = null
+        neuralGap?.let { window.decorView.removeCallbacks(it) }
+        neuralGap = null
         activeTtsId = null
         clearHologramSpeech()
         val dynamic = neuralPlayback
@@ -4300,10 +4420,11 @@ class MainActivity : Activity() {
             !neuralVoice.ready() || TalkLanguage.detect(message) != TalkLanguage.EN ||
             SystemClock.elapsedRealtime() < neuralBackoffUntil) return false
         if (WakeStandby.active()) WakeStandby.stop(this)
-        val segments = NaturalSpeechPlan.chunks(message)
+        val segments = NaturalSpeechPlan.segments(message, currentVoicePace(), adaptiveProsody())
         if (segments.isEmpty()) return false
         val profile = currentVoiceProfile()
-        val pace = currentVoicePace()
+        val requestStarted = SystemClock.elapsedRealtime()
+        var earliestNextAudio = 0L
         val serial = ++neuralSerial
         var began = false
         var failed = false
@@ -4338,6 +4459,23 @@ class MainActivity : Activity() {
         }
         lateinit var request: (Int) -> Unit
         lateinit var play: (NeuralVoiceEngine.PreparedSpeech, Int) -> Unit
+        val playAfterPause: (NeuralVoiceEngine.PreparedSpeech, Int) -> Unit = schedule@{ clip, index ->
+            if (!valid()) { clip.release(); return@schedule }
+            val wait = (earliestNextAudio - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            if (wait == 0L) play(clip, index)
+            else {
+                neuralQueued = clip
+                if (::voiceCore.isInitialized) voiceCore.preparing()
+                if (::hologramStatus.isInitialized) hologramStatus.text = "NATURAL PAUSE"
+                val gap = Runnable {
+                    neuralGap = null
+                    if (neuralQueued === clip) neuralQueued = null
+                    if (valid()) play(clip, index) else clip.release()
+                }
+                neuralGap = gap
+                window.decorView.postDelayed(gap, wait)
+            }
+        }
 
         play = playBlock@{ clip, index ->
             if (!valid()) { clip.release(); return@playBlock }
@@ -4350,11 +4488,12 @@ class MainActivity : Activity() {
                 }
                 neuralPlayback = clip
                 clip.track.play()
+                if (!began) lastFirstAudioMs = SystemClock.elapsedRealtime() - requestStarted
                 began = true
                 if (::headerVoiceState.isInitialized) headerVoiceState.text = "● Voice"
                 if (::hologramStatus.isInitialized) hologramStatus.text = "SPEAKING • LOCAL"
                 if (::hearButton.isInitialized) hearButton.text = "Stop voice"
-                if (::voiceCore.isInitialized) voiceCore.speakDynamic(clip.levels, clip::milliseconds)
+                if (::voiceCore.isInitialized) voiceCore.speakDynamic(clip.levels, clip.intervalMs, clip::milliseconds)
                 if (index == 0 && ::answerScroll.isInitialized) answerScroll.smoothScrollTo(0, 0)
                 // Only one segment is prefetched. The model and existing playback remain private.
                 if (index + 1 < segments.size && !failed) request(index + 1)
@@ -4369,13 +4508,16 @@ class MainActivity : Activity() {
                         if (!clip.finished() && SystemClock.elapsedRealtime() < deadline) {
                             window.decorView.postDelayed(this, 55L); return
                         }
+                        val completed = clip.finished()
                         neuralPlayback = null
                         clip.release()
                         neuralPoll = null
+                        if (!completed) { finish(true); return }
+                        earliestNextAudio = SystemClock.elapsedRealtime() + segments[index].pauseAfterMs
                         val next = neuralQueued
                         neuralQueued = null
                         if (next != null) {
-                            play(next, queuedIndex)
+                            playAfterPause(next, queuedIndex)
                         } else if (neuralPending) {
                             focus.release()
                             showGenerating()
@@ -4403,7 +4545,7 @@ class MainActivity : Activity() {
             }
             neuralTimeout = timeout
             window.decorView.postDelayed(timeout, 28000L)
-            neuralVoice.submit(segments[index], profile, pace) { clip ->
+            neuralVoice.submit(segments[index].text, profile, segments[index].speed) { clip ->
                 if (!valid()) { clip?.release(); return@submit }
                 neuralTimeout?.let { window.decorView.removeCallbacks(it) }
                 neuralTimeout = null
@@ -4411,7 +4553,7 @@ class MainActivity : Activity() {
                 if (clip == null) {
                     failure()
                 } else if (neuralPlayback == null) {
-                    play(clip, index)
+                    playAfterPause(clip, index)
                 } else {
                     neuralQueued?.release()
                     neuralQueued = clip
@@ -4458,7 +4600,7 @@ class MainActivity : Activity() {
         if (WakeStandby.active()) WakeStandby.stop(this)
         if (voiceTurn != VoiceTurn.IDLE) { endVoiceSession(true); return }
         if (!unlocked || !resumed || !versionApproved) return
-        if (localVoice != null || activeTtsId != null || neuralPending || neuralPlayback != null) { stopSpeechPlayback(); return }
+        if (localVoice != null || activeTtsId != null || neuralPending || neuralPlayback != null || neuralGap != null) { stopSpeechPlayback(); return }
         val sample = "Hey, Master! I'm FELRIA. It's lovely to hear from you."
         stopSpeechPlayback()
         val fallback = {
@@ -4535,6 +4677,7 @@ class MainActivity : Activity() {
             val voice = supported.firstOrNull { it.name == preferred } ?: supported.maxByOrNull { it.quality }
             if (voice != null && engine.setVoice(voice) == TextToSpeech.SUCCESS && engine.voice?.isNetworkConnectionRequired == false) {
                 ttsReady = true
+                engine.setSpeechRate(currentVoicePace().speed)
                 val id = "felria-reply-${++ttsSequence}"
                 if (!focus.acquire()) { hologramStatus.text = "AUDIO BUSY • TEXT SHOWN"; return }
                 activeTtsId = id

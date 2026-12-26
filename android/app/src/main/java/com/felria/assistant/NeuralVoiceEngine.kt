@@ -28,7 +28,7 @@ internal class NeuralVoiceEngine(private val context: Context) {
     private var engine: OfflineTts? = null // Only accessed by worker.
     @Volatile private var closed = false
 
-    class PreparedSpeech(val track: AudioTrack, val frames: Int, val rate: Int, val levels: FloatArray) {
+    class PreparedSpeech(val track: AudioTrack, val frames: Int, val rate: Int, val levels: FloatArray, val intervalMs: Int) {
         private var released = false
         fun milliseconds(): Int = try {
             ((track.playbackHeadPosition.toLong() and 0xffffffffL) * 1000L / rate).toInt()
@@ -45,7 +45,7 @@ internal class NeuralVoiceEngine(private val context: Context) {
 
     fun ready() = !closed && NeuralVoiceModel.installed(app)
 
-    fun submit(text: String, profile: NaturalVoiceProfile, pace: VoicePace, callback: (PreparedSpeech?) -> Unit) {
+    fun submit(text: String, profile: NaturalVoiceProfile, speed: Float, callback: (PreparedSpeech?) -> Unit) {
         if (closed) { callback(null); return }
         val id = epoch.incrementAndGet()
         worker.execute {
@@ -59,7 +59,7 @@ internal class NeuralVoiceEngine(private val context: Context) {
                 // A missing JNI method caused ART to abort rather than throw a recoverable error.
                 // We already play only complete PCM; callback-free generation preserves that
                 // behavior. Cancellation invalidates the epoch; stale audio is wiped below.
-                val audio = tts.generate(text, sid = profile.speakerId, speed = pace.speed)
+                val audio = tts.generate(text, sid = profile.speakerId, speed = speed.coerceIn(.88f, 1.12f))
                 try {
                     if (epoch.get() != id || closed) return@execute
                     prepare(audio.samples, audio.sampleRate)
@@ -101,7 +101,8 @@ internal class NeuralVoiceEngine(private val context: Context) {
         check(sampleRate in 16000..48000)
         check(samples.size in (sampleRate / 8)..(sampleRate * 55))
         val pcm = ShortArray(samples.size)
-        val step = sampleRate / 10
+        val intervalMs = 40
+        val step = sampleRate * intervalMs / 1000
         val levels = FloatArray((samples.size + step - 1) / step)
         var clipped = 0
         var peak = 0f
@@ -128,12 +129,18 @@ internal class NeuralVoiceEngine(private val context: Context) {
                 val start = i * step
                 val end = minOf(start + step, samples.size)
                 var sum = 0.0
-                for (j in start until end) sum += samples[j].toDouble() * samples[j]
+                for (j in start until end) {
+                    val v = pcm[j] / 32768.0
+                    sum += v * v
+                }
                 levels[i] = sqrt(sum / (end - start)).toFloat()
                 maxRms = maxOf(maxRms, levels[i])
             }
             check(maxRms > .001f)
-            for (i in levels.indices) levels[i] = (levels[i] / maxRms).coerceIn(0f, 1f)
+            for (i in levels.indices) {
+                val normalized = (levels[i] / maxRms).coerceIn(0f, 1f)
+                levels[i] = if (normalized < .035f) 0f else sqrt(normalized)
+            }
             val track = AudioTrack.Builder()
                 .setAudioAttributes(AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ASSISTANT)
@@ -149,7 +156,7 @@ internal class NeuralVoiceEngine(private val context: Context) {
                 check(track.state != AudioTrack.STATE_UNINITIALIZED)
                 check(track.write(pcm, 0, pcm.size) == pcm.size)
                 check(track.state == AudioTrack.STATE_INITIALIZED)
-                return PreparedSpeech(track, pcm.size, sampleRate, levels)
+                return PreparedSpeech(track, pcm.size, sampleRate, levels, intervalMs)
             } catch (t: Throwable) {
                 track.release()
                 throw t

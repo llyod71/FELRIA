@@ -24,7 +24,7 @@ jobs:
           gradle-version: '8.9'
       - name: Verify bundled offline voice clips
         run: sha256sum --check scripts/voice_sha256sums.txt
-      - run: gradle :app:assembleDebug --no-daemon
+      - run: gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon
       - name: Record APK SHA-256
         run: |
           cd app/build/outputs/apk/debug

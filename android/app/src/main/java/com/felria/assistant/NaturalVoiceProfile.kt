@@ -23,36 +23,55 @@ internal enum class VoicePace(val speed: Float, val label: String) {
     }
 }
 
-/** Short, punctuation-aware chunks. Do not synthesize arbitrarily long private text.
- * The display always retains the complete reply; at most four chunks are spoken. */
+/** Bounded, punctuation-aware first phrase for faster startup. No invented words. */
 internal object NaturalSpeechPlan {
     private const val LIMIT = 155
+    private const val FIRST_LIMIT = 92
     private const val MAX_SEGMENTS = 4
     private const val REMAINDER = "The rest is on your screen."
+    data class Segment(val text: String, val pauseAfterMs: Long, val speed: Float)
 
-    fun chunks(message: String): List<String> {
+    fun segments(message: String, pace: VoicePace, adaptive: Boolean): List<Segment> {
         val normalized = message.trim().replace(Regex("\\bFELRIA\\b"), "Felria")
             .replace(Regex("[\\r\\n]+"), ". ")
             .replace(Regex("[\\t ]+"), " ")
             .replace(Regex("[.]{2,}"), ".")
         if (normalized.isBlank()) return emptyList()
+        val result = ArrayList<Segment>(MAX_SEGMENTS)
+        val gentle = adaptive && Regex("\\b(sorry|take your time|that sounds difficult|i hear you|no rush|stress|worried)\\b", RegexOption.IGNORE_CASE).containsMatchIn(normalized)
         var rest = normalized
-        val result = ArrayList<String>(MAX_SEGMENTS)
         while (rest.isNotBlank() && result.size < MAX_SEGMENTS) {
-            if (rest.length <= LIMIT) { result.add(rest); rest = ""; break }
-            val cap = if (result.size == MAX_SEGMENTS - 1) LIMIT - REMAINDER.length - 2 else LIMIT
-            val prefix = rest.take(cap)
-            val punctuation = prefix.indexOfLast { it == '.' || it == '?' || it == '!' || it == ';' || it == ':' }
-            val wordBreak = prefix.indexOfLast { it.isWhitespace() }
-            val n = if (punctuation > 35) punctuation + 1 else if (wordBreak > 20) wordBreak else prefix.length
-            val phrase = rest.take(n).trim()
-            rest = rest.drop(n).trimStart()
-            if (result.size == MAX_SEGMENTS - 1 && rest.isNotBlank()) {
-                result.add(phrase.trimEnd(',', ':', ';', '.', '?', '!') + ". " + REMAINDER)
-                break
+            val last = result.size == MAX_SEGMENTS - 1
+            val cap = if (last) LIMIT - REMAINDER.length - 2 else if (result.isEmpty()) FIRST_LIMIT else LIMIT
+            val phrase: String
+            if (rest.length <= (if (last) LIMIT else cap)) {
+                phrase = rest
+                rest = ""
+            } else {
+                val prefix = rest.take(cap)
+                val punctuation = prefix.indexOfLast { it in ".?!;:" }
+                val comma = prefix.indexOfLast { it == ',' }
+                val word = prefix.indexOfLast { it.isWhitespace() }
+                val n = if (punctuation >= 18) punctuation + 1 else if (comma >= 32) comma + 1 else if (word > 20) word else prefix.length
+                phrase = rest.take(n).trim()
+                rest = rest.drop(n).trimStart()
             }
-            result.add(phrase)
+            val spoken = if (last && rest.isNotBlank()) phrase.trimEnd(',', ':', ';', '.', '?', '!') + ". " + REMAINDER else phrase
+            val pause = if (rest.isBlank() || last) 0L else when (phrase.lastOrNull()) {
+                '.', '?', '!' -> if (gentle) 240L else 150L
+                ';', ':' -> 110L
+                ',' -> 80L
+                else -> 35L
+            }
+            val emphasis = when {
+                !adaptive -> 1f
+                gentle -> .96f
+                phrase.endsWith('!') -> 1.025f
+                phrase.endsWith('?') -> .98f
+                else -> 1f
+            }
+            result.add(Segment(spoken, pause, (pace.speed * emphasis).coerceIn(.88f, 1.12f)))
         }
-        return result.filter { it.isNotBlank() }
+        return result.filter { it.text.isNotBlank() }
     }
 }

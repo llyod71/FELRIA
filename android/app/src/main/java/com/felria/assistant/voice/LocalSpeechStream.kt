@@ -14,8 +14,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.sqrt
 
-/** Streaming, local recognition: wake grammar or one conversational utterance.
- * The microphone/model lease is released BEFORE completion is delivered. */
+/** Local streaming recognition; wake grammar is separate from multi-segment speech.
+ * Microphone/model lease is released BEFORE the reviewed result is delivered. */
 internal class LocalSpeechStream(
     private val context: Context,
     private val model: SpeechModelSpec,
@@ -25,18 +25,21 @@ internal class LocalSpeechStream(
     private val accept: (String) -> Boolean = { it.isNotBlank() },
     private val onReady: () -> Unit = {},
     private val onLevel: (Float) -> Unit = {},
+    private val pauseMode: PauseMode = PauseMode.BALANCED,
+    private val onPartial: (String) -> Unit = {},
     private val onComplete: (String?, String) -> Unit
 ) {
     private val cancelled = AtomicBoolean(false)
+    private val finishing = AtomicBoolean(false)
     @Volatile private var recorder: AudioRecord? = null
     @Volatile private var worker: Thread? = null
 
-    @SuppressLint("MissingPermission") // verified by activity or foreground service
+    @SuppressLint("MissingPermission")
     fun start() {
         val task = Thread({
             var result: String? = null
-            var reason = "No speech recognized."
-            val samples = ShortArray(1600)
+            var reason = "No speech recognized. Try again or choose another language."
+            val samples = ShortArray(1280) // 80 ms at 16 kHz
             var held = false
             try {
                 check(!cancelled.get() && MicrophoneLease.acquire(this)) { "Microphone busy" }
@@ -57,48 +60,64 @@ internal class LocalSpeechStream(
                             mic.startRecording()
                             check(mic.recordingState == AudioRecord.RECORDSTATE_RECORDING)
                             onReady()
-                            val until = SystemClock.elapsedRealtime() + limitMs
+                            val started = SystemClock.elapsedRealtime()
+                            val until = started + limitMs
+                            val endpoint = TurnEndpoint(pauseMode, started)
+                            val transcript = TurnTranscript()
                             var nextGuard = 0L
-                            var loudAt = 0L
-                            while (!cancelled.get() && SystemClock.elapsedRealtime() < until) {
-                                val now = SystemClock.elapsedRealtime()
-                                if (now >= nextGuard) {
-                                    if (!keepRunning()) { reason = "Listener paused by power or permission policy."; break }
-                                    nextGuard = now + 2000L
+                            var nextPartial = 0L
+                            var preview = ""
+                            var partial = ""
+                            var allowed = true
+                            while (!cancelled.get() && !finishing.get() && SystemClock.elapsedRealtime() < until) {
+                                val before = SystemClock.elapsedRealtime()
+                                if (before >= nextGuard) {
+                                    if (!keepRunning()) { allowed = false; reason = "Listener paused by power or permission policy."; break }
+                                    nextGuard = before + 1000L
                                 }
                                 val n = mic.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING)
-                                check(n > 0)
                                 if (cancelled.get()) break
+                                check(n > 0)
+                                var rms = 0f
                                 if (grammar == null) {
                                     var sum = 0.0
                                     for (i in 0 until n) {
                                         val sample = samples[i] / 32768.0
                                         sum += sample * sample
                                     }
-                                    val energy = sqrt(sum / n)
-                                    if (energy > .012) loudAt = now
-                                    onLevel((energy * 5).toFloat().coerceIn(0f, 1f))
+                                    rms = sqrt(sum / n).toFloat()
                                 }
                                 val end = r.acceptWaveForm(samples, n)
                                 samples.fill(0)
+                                val now = SystemClock.elapsedRealtime()
+                                if (grammar != null) {
+                                    if (end) {
+                                        val words = JSONObject(r.result).optString("text").trim().take(500)
+                                        if (accept(words)) { result = words; break }
+                                        r.reset()
+                                    }
+                                    continue
+                                }
+                                var finalized = false
                                 if (end) {
-                                    val words = JSONObject(r.result).optString("text").trim().take(500)
-                                    if (accept(words)) { result = words; break }
-                                    if (grammar != null) r.reset()
+                                    val words = JSONObject(r.result).optString("text").trim()
+                                    if (words.isNotBlank()) { transcript.add(words); finalized = true }
+                                    partial = ""
+                                } else if (now >= nextPartial) {
+                                    partial = JSONObject(r.partialResult).optString("partial").trim().take(500)
+                                    nextPartial = now + 160L
                                 }
-                                // In conversational mode, a quiet pause after speech ends the turn.
-                                if (grammar == null && loudAt > 0 && now - loudAt >= 1200L) {
-                                    val words = JSONObject(r.finalResult).optString("text").trim().take(500)
-                                    if (accept(words)) { result = words; break }
-                                    loudAt = 0L
-                                    r.reset()
-                                }
+                                val combined = transcript.preview(partial)
+                                if (combined != preview) { preview = combined; onPartial(combined) }
+                                onLevel(endpoint.energy(rms))
+                                if (endpoint.observe(now, rms, partial, finalized) || transcript.fullLimit()) break
                             }
-                            if (result == null && grammar == null && !cancelled.get() && keepRunning()) {
-                                val words = JSONObject(r.finalResult).optString("text").trim().take(500)
+                            if (grammar == null && !cancelled.get() && allowed && keepRunning()) {
+                                transcript.add(JSONObject(r.finalResult).optString("text"))
+                                val words = transcript.full()
                                 if (accept(words)) result = words
                             }
-                            if (grammar != null && result == null && reason == "No speech recognized.")
+                            if (grammar != null && result == null && reason.startsWith("No speech"))
                                 reason = "Standby session ended."
                         }
                     } finally {
@@ -119,6 +138,10 @@ internal class LocalSpeechStream(
         worker = task
         task.start()
     }
+
+    /** Finish after the current audio frame, then flush Vosk and review. No command runs yet. */
+    fun finish() { if (grammar == null && !cancelled.get()) finishing.set(true) }
+
     fun stop() {
         cancelled.set(true)
         try { recorder?.stop() } catch (_: RuntimeException) {}

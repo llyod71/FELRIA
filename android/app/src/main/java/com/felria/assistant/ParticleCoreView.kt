@@ -24,6 +24,8 @@ internal class ParticleCoreView(context: Context) : View(context) {
     private var clip = ""
     private var generatedLevels: FloatArray? = null
     private var generatedPosition: (() -> Int)? = null
+    private var generatedIntervalMs = 100
+    private var lastMicUpdate = 0L
     private enum class State { READY, PREPARING, LISTENING, SPEAKING }
     private var state = State.READY
     private var microphoneLevel = 0f
@@ -95,7 +97,10 @@ internal class ParticleCoreView(context: Context) : View(context) {
     }
 
     internal fun inputLevel(level: Float) {
-        if (state == State.LISTENING) microphoneLevel = level.coerceIn(0f, 1f)
+        if (state == State.LISTENING) {
+            microphoneLevel = level.coerceIn(0f, 1f)
+            lastMicUpdate = SystemClock.uptimeMillis()
+        }
     }
 
     internal fun speak(resource: String, media: MediaPlayer?) {
@@ -107,9 +112,10 @@ internal class ParticleCoreView(context: Context) : View(context) {
         activate(State.SPEAKING, "FELRIA particle sphere, speaking")
     }
 
-    internal fun speakDynamic(levels: FloatArray, position: () -> Int) {
+    internal fun speakDynamic(levels: FloatArray, intervalMs: Int, position: () -> Int) {
         player = null
         generatedLevels = levels
+        generatedIntervalMs = intervalMs.coerceAtLeast(1)
         generatedPosition = position
         microphoneLevel = 0f
         activate(State.SPEAKING, "FELRIA particle sphere, speaking locally")
@@ -140,7 +146,7 @@ internal class ParticleCoreView(context: Context) : View(context) {
     private fun amplitude(position: Int): Float {
         val generated = generatedLevels
         if (generated != null) {
-            val t = max(0, position) / 100f
+            val t = max(0, position) / generatedIntervalMs.toFloat()
             val i = t.toInt()
             val a = generated.getOrElse(i) { 0f }
             val b = generated.getOrElse(i + 1) { 0f }
@@ -149,7 +155,7 @@ internal class ParticleCoreView(context: Context) : View(context) {
         val levels = HologramEnvelope.levels[clip]
         if (levels == null) {
             // Public system TTS has no local envelope; use a restrained timed pulse.
-            return (0.15f + 0.30f * abs(sin(position / 180f)))
+            return 0f // No measured signal from system TTS; do not fake audio energy.
         }
         val t = max(0, position) / 100f
         val i = t.toInt()
@@ -178,11 +184,11 @@ internal class ParticleCoreView(context: Context) : View(context) {
             val target = when (state) {
                 State.READY -> 0f
                 State.PREPARING -> 0f // motion, not fictitious audio energy
-                State.LISTENING -> microphoneLevel
+                State.LISTENING -> if (now - lastMicUpdate <= 350L) microphoneLevel else 0f
                 State.SPEAKING -> amplitude(position) * playbackVolume
             }.coerceIn(0f, 1f)
             if (state == State.SPEAKING && playbackVolume == 0f) energy = 0f
-            else energy += (target - energy) * if (target > energy) .56f else .24f
+            else energy += (target - energy) * if (target > energy) .72f else .32f
             onEnergyChanged?.invoke(energy)
             phase = (now % 120000L) / 1000f
             invalidate()
@@ -190,7 +196,7 @@ internal class ParticleCoreView(context: Context) : View(context) {
                 State.READY -> 85L
                 State.PREPARING -> 50L
                 State.LISTENING -> 40L
-                State.SPEAKING -> 33L
+                State.SPEAKING -> 32L
             })
         }
     }
@@ -239,11 +245,11 @@ internal class ParticleCoreView(context: Context) : View(context) {
             // Smooth irregular surface at rest; extra vibration travels across its skin as speech gets louder.
             val base = .026f * sin(p.phase * 1.7f + p.y * 7) + .019f * cos(p.x * 13 + p.z * 9)
             val breathing = .023f * sin(phase * 1.8f) + activity * .045f * sin(p.phase * 1.3f - phase * 4f)
-            val ripple = energy * (.062f + .064f * sin(p.phase * 2.1f - phase * 12) + .022f * cos(p.y * 23 - phase * 20))
+            val ripple = energy * (.085f + .095f * sin(p.phase * 2.1f - phase * 12) + .034f * cos(p.y * 23 - phase * 20))
             val r = radius * (1f + base + breathing + ripple)
             val perspective = 1f + depth * .057f
-            val dx = cx + rx * r * perspective + energy * radius * .012f * sin(phase * 19)
-            val dy = cy + ry * r * perspective + energy * radius * .009f * cos(phase * 22)
+            val dx = cx + rx * r * perspective + energy * radius * .022f * sin(phase * 19)
+            val dy = cy + ry * r * perspective + energy * radius * .016f * cos(phase * 22)
             val shade = if (depth > 0f) .17f else .065f
             val brightness = (shade + .78f * rim + (energy * .16f + activity * .10f) * rim).coerceIn(0f, .98f)
             val color = (((ry + 1f) * .5f) * 23).toInt().coerceIn(0, 23)
