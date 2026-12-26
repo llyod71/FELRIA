@@ -2,6 +2,9 @@ package com.felria.assistant
 
 import android.app.Activity
 import com.felria.assistant.voice.LocalSpeechStream
+import com.felria.assistant.voice.OwnerVoiceProfile
+import com.felria.assistant.voice.OwnerSpeakerModel
+import com.felria.assistant.voice.SpeakerMatch
 import com.felria.assistant.voice.PauseMode
 import com.felria.assistant.voice.MicrophoneLease
 import com.felria.assistant.voice.VoiceAudioFocus
@@ -99,6 +102,17 @@ class MainActivity : Activity() {
     private val localDialogue = ConversationCore()
     private val liveDialogue = LiveConversation()
     private var liveConversation = false
+    private val ownerVoiceProfile by lazy { OwnerVoiceProfile(applicationContext) }
+    private var ownerEnrollmentStream: LocalSpeechStream? = null
+    private var ownerEnrollmentSerial = 0L
+    private val ownerEnrollment = mutableListOf<FloatArray>()
+    private var ownerEnrollmentModel: SpeechModelSpec? = null
+    private var ownerDownload = false
+    private val ownerPhrases = listOf(
+        "Hello Felria, this is my own voice. I am speaking clearly in a quiet room today.",
+        "The morning sunlight comes through the window. I will speak naturally and take a steady breath.",
+        "I enjoy learning new things. Please listen carefully while I read this sentence at my normal pace."
+    )
     private lateinit var liveConversationButton: Button
     private val brainHistory = ArrayDeque<Pair<String, String>>()
     private var localBrainPending = false
@@ -343,6 +357,8 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        cancelOwnerEnrollment()
+        if (ownerDownload) { OwnerSpeakerModel.cancel(); ownerDownload = false }
         cancelLocalBrain()
         brainHistory.clear()
         selectionSerial++
@@ -378,6 +394,7 @@ class MainActivity : Activity() {
     }
 
     private fun lockInterface() {
+        cancelOwnerEnrollment()
         cancelLocalBrain()
         brainHistory.clear()
         localDialogue.reset()
@@ -785,6 +802,7 @@ class MainActivity : Activity() {
             dashboardTile("◖", "Voice studio", "Neural voice, pace & live test") { showVoiceStudio() },
             dashboardTile("◉", "Voice intelligence", "Listening and speaking preferences") { showVoiceIntelligence() },
             dashboardTile("◉", "Live conversation", "Private speech-to-reply dialogue") { showLiveConversation() },
+            dashboardTile("◇", "Owner voice", "Enroll / manage local speaker check") { showOwnerVoice() },
             dashboardTile("◖", "Android fallback voice", "Choose an installed offline voice") { showVoiceOptions() },
             dashboardTile("✦", "Local brain", "Download, test and manage private AI") { showLocalBrain() },
             dashboardTile("✦", "Intelligence connection", "Manage external reasoning access") { showIntelligence() },
@@ -1144,6 +1162,9 @@ class MainActivity : Activity() {
         val l = replyLanguage
         if (command in listOf("voice intelligence", "voice settings", "speech settings")) {
             showVoiceIntelligence(); return
+        }
+        if (command in listOf("owner voice", "voice recognition", "speaker recognition", "voice match")) {
+            showOwnerVoice(); return
         }
         if (command in listOf("local brain", "local intelligence", "offline ai", "manage local model")) {
             showLocalBrain(); return
@@ -3214,6 +3235,10 @@ class MainActivity : Activity() {
         })
         box.addView(leftLabel("Uses punctuation and conversational wording, not an emotion diagnosis. Local neural audio drives the hologram; Android fallback has no measured level.", 13f, muted))
         box.addView(secondaryButton("Voice health & audio test") { showVoiceHealth() })
+        box.addView(secondaryButton("Owner voice • enrollment & privacy") {
+            activeDialog?.dismiss()
+            showOwnerVoice()
+        })
         box.addView(secondaryButton("Start live conversation • local only") {
             activeDialog?.dismiss()
             showLiveConversation()
@@ -3472,6 +3497,12 @@ class MainActivity : Activity() {
 
     private fun startWakeSession(model: SpeechModelSpec, calibrate: Boolean) {
         if (!unlocked || !resumed || !versionApproved) return
+        if (!calibrate && ownerVoiceProfile.exists()) {
+            // Wake phrase alone never checks identity. Hand off to standby, then
+            // capture a fresh owner-checked Mic turn after wake.
+            startBackgroundWake(model)
+            return
+        }
         if (WakeStandby.active() || !MicrophoneLease.available()) { showMicBusy(); return }
         endVoiceSession(true)
         if (!OfflineSpeechEngine.installed(this, model)) { showWakeSetup(); return }
@@ -3625,7 +3656,7 @@ class MainActivity : Activity() {
             if (WakeStandby.active()) "Stop wake standby" else "Enable wake standby"
         if (::voiceLoopStatus.isInitialized) voiceLoopStatus.text = when (voiceTurn) {
             VoiceTurn.IDLE -> lastVoiceStatus
-            VoiceTurn.LISTENING -> if (liveConversation) "Live chat • pause to send locally" else "Listening locally • tap Done or pause"
+            VoiceTurn.LISTENING -> if (liveConversation) "Live chat • pause to reply locally" else "Listening locally • tap Done or pause"
             VoiceTurn.REVIEW -> "Microphone off • review your words"
             VoiceTurn.THINKING -> if (liveConversation) "Live chat • thinking privately" else "Processing your approved request"
             VoiceTurn.SPEAKING -> "Replying • tap Mic to interrupt"
@@ -3654,7 +3685,7 @@ class MainActivity : Activity() {
         present(AlertDialog.Builder(this).setTitle("Microphone in use")
             .setMessage("Stop wake standby or the active voice session before starting another microphone task.")
             .setPositiveButton("Stop microphone") { _, _ ->
-                WakeStandby.stop(this); endVoiceSession(true); cancelWakeSession(); cancelVoicePractice(); cancelOfflineSpeech()
+                WakeStandby.stop(this); endVoiceSession(true); cancelOwnerEnrollment(); cancelWakeSession(); cancelVoicePractice(); cancelOfflineSpeech()
             }.setNegativeButton("Close", null).create())
     }
 
@@ -3717,6 +3748,153 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancel", null).create())
     }
 
+    private fun cancelOwnerEnrollment() {
+        ownerEnrollmentSerial++
+        ownerEnrollmentStream?.stop()
+        ownerEnrollmentStream = null
+        ownerEnrollment.forEach { it.fill(0f) }
+        ownerEnrollment.clear()
+        ownerEnrollmentModel = null
+    }
+
+    private fun showOwnerVoice() {
+        if (!unlocked || !resumed || !versionApproved) return
+        endVoiceSession(true)
+        val enrolled = ownerVoiceProfile.exists()
+        val installed = OwnerSpeakerModel.ready(this)
+        val panel = vertical().apply { setPadding(dp(18), dp(8), dp(18), dp(10)) }
+        panel.addView(leftLabel(if (enrolled) "Owner voice protection active" else "No owner profile enrolled", 19f, cyan, true))
+        panel.addView(leftLabel(if (installed) "Speaker model installed" else "Speaker model download required • ~13 MB", 13f, muted))
+        panel.addView(leftLabel("Optional additional recognition check for Mic and Live conversation. Three spoken samples build an encrypted local profile. No raw audio is saved for enrollment. Short or unclear speech may be rejected. Recordings, similar voices and synthetic speech may fool a speaker model; Android device authentication remains required.", 13f, muted))
+        fun option(label: String, action: () -> Unit) {
+            panel.addView(secondaryButton(label) { activeDialog?.dismiss(); action() },
+                LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(7) })
+        }
+        if (!installed) option("Download speaker model") { confirmOwnerModel() }
+        else option(if (enrolled) "Replace owner profile" else "Enroll my voice") { prepareOwnerEnrollment() }
+        if (enrolled) {
+            option("Test in reviewed Mic mode") { beginVoiceConversation(false) }
+            option("Remove owner voice protection") {
+                presentSensitive(AlertDialog.Builder(this).setTitle("Remove speaker profile?")
+                    .setMessage("This deletes the encrypted owner voice profile and its key. Voice input returns to normal review or live mode. Android authentication remains required.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Verify & remove") { _, _ -> reauthenticate {
+                        try { ownerVoiceProfile.delete(); showOwnerVoice() }
+                        catch (_: Exception) { reply("Profile could not be removed. Voice protection remains required.", publicSpeech = true) }
+                    } }.create())
+            }
+        }
+        presentSensitive(AlertDialog.Builder(this).setTitle("Owner voice")
+            .setView(ScrollView(this).apply { addView(panel) }).setNegativeButton("Close", null).create())
+    }
+
+    private fun confirmOwnerModel() {
+        if (!unlocked || !resumed || !versionApproved) return
+        if (PrivacyPolicy.networkLocked(this)) { reply("Network lockdown blocks the public model download.", publicSpeech = true); return }
+        present(AlertDialog.Builder(this).setTitle("Download speaker-identification model?")
+            .setMessage("About 13 MB from the official model publisher over HTTPS. Only public model files are requested; no voice, text or profile is uploaded. The publisher catalog does not provide a cryptographic signature. The app validates the archive structure, size and installed file hashes.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Download") { _, _ ->
+                ownerDownload = true
+                val dialog = AlertDialog.Builder(this).setTitle("Installing speaker model")
+                    .setMessage("Downloading and checking public model files…")
+                    .setCancelable(false).setNegativeButton("Cancel") { _, _ ->
+                        ownerDownload = false; OwnerSpeakerModel.cancel()
+                    }.create()
+                present(dialog)
+                val started = OwnerSpeakerModel.install(this) { ok ->
+                    val deliver = ownerDownload
+                    ownerDownload = false
+                    if (deliver && unlocked && resumed && versionApproved) {
+                        if (activeDialog === dialog) dialog.dismiss()
+                        if (ok) showOwnerVoice() else reply("Speaker model installation failed. Check internet and storage, then try again.", publicSpeech = true)
+                    }
+                }
+                if (!started) {
+                    ownerDownload = false; dialog.dismiss()
+                    reply("Speaker model installation is already in progress.", publicSpeech = true)
+                }
+            }.create())
+    }
+
+    private fun prepareOwnerEnrollment() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val model = englishWakeModel() ?: preferredEnglishModel()
+        if (!OfflineSpeechEngine.installed(this, model)) {
+            beginSpeechModelInstall(model) { prepareOwnerEnrollment() }
+            return
+        }
+        if (!ensureMicPermission { prepareOwnerEnrollment() }) return
+        reauthenticate {
+            if (!OwnerSpeakerModel.ready(this) || !unlocked || !resumed || !versionApproved) return@reauthenticate
+            endVoiceSession(true)
+            WakeStandby.stop(this)
+            cancelWakeSession()
+            cancelVoicePractice()
+            cancelOfflineSpeech()
+            stopSpeechPlayback()
+            cancelOwnerEnrollment()
+            ownerEnrollmentModel = model
+            showOwnerEnrollmentStep()
+        }
+    }
+
+    private fun showOwnerEnrollmentStep() {
+        val model = ownerEnrollmentModel ?: return
+        if (!unlocked || !resumed || !versionApproved || ownerEnrollment.size >= SpeakerMatch.ENROLL_COUNT) {
+            cancelOwnerEnrollment(); return
+        }
+        val index = ownerEnrollment.size
+        val prompt = ownerPhrases[index]
+        presentSensitive(AlertDialog.Builder(this).setTitle("Voice enrollment • ${index + 1} of 3")
+            .setMessage("Find a quiet room. Speak this whole sentence naturally without long pauses. Only you should speak.\n\n$prompt\n\nMicrophone only starts when you tap Record.")
+            .setCancelable(false)
+            .setNegativeButton("Cancel") { _, _ -> cancelOwnerEnrollment(); showOwnerVoice() }
+            .setPositiveButton("Record") { _, _ ->
+                if (!unlocked || !resumed || !versionApproved ||
+                    checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ||
+                    !MicrophoneLease.available()) {
+                    cancelOwnerEnrollment(); reply("Microphone unavailable. Restart enrollment.", publicSpeech = true)
+                    return@setPositiveButton
+                }
+                val serial = ++ownerEnrollmentSerial
+                val status = AlertDialog.Builder(this).setTitle("Listening • sample ${index + 1}")
+                    .setMessage("Read now:\n\n$prompt\n\nSpeak clearly until the sentence ends. Raw audio is discarded.")
+                    .setCancelable(false).setNegativeButton("Cancel") { _, _ -> cancelOwnerEnrollment(); showOwnerVoice() }.create()
+                presentSensitive(status)
+                val capture = LocalSpeechStream(applicationContext, model, limitMs = 18000L,
+                    keepRunning = { checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
+                    pauseMode = PauseMode.PATIENT,
+                    onEnrollment = { vector -> runOnUiThread {
+                        if (serial != ownerEnrollmentSerial || !unlocked || !resumed || !versionApproved || isDestroyed) {
+                            vector?.fill(0f); return@runOnUiThread
+                        }
+                        ownerEnrollmentStream = null
+                        if (activeDialog === status) status.dismiss()
+                        if (vector == null) {
+                            presentSensitive(AlertDialog.Builder(this).setTitle("Try that sample again")
+                                .setMessage("Not enough consistent, clear speech. Speak the full sentence into the microphone.")
+                                .setNegativeButton("Cancel") { _, _ -> cancelOwnerEnrollment(); showOwnerVoice() }
+                                .setPositiveButton("Retry") { _, _ -> showOwnerEnrollmentStep() }.create())
+                        } else {
+                            ownerEnrollment.add(vector)
+                            if (ownerEnrollment.size < SpeakerMatch.ENROLL_COUNT) showOwnerEnrollmentStep()
+                            else {
+                                val consistent = SpeakerMatch.consistent(ownerEnrollment)
+                                val saved = consistent && runCatching { ownerVoiceProfile.save(ownerEnrollment); true }.getOrDefault(false)
+                                cancelOwnerEnrollment()
+                                if (saved) {
+                                    reply("Owner voice profile enrolled. Protected Mic and Live conversations now check your voice.", publicSpeech = true)
+                                } else reply("The three samples did not match consistently or could not be saved. Please enroll again. An existing profile was not intentionally removed.", publicSpeech = true)
+                                showOwnerVoice()
+                            }
+                        }
+                    } }, onComplete = { _, _ -> })
+                ownerEnrollmentStream = capture
+                capture.start()
+            }.create())
+    }
+
     private fun showLiveConversation() {
         if (!unlocked || !resumed || !versionApproved) return
         if (!voiceRepliesEnabled()) {
@@ -3734,7 +3912,7 @@ class MainActivity : Activity() {
             return
         }
         present(AlertDialog.Builder(this).setTitle("Start live conversation?")
-            .setMessage("Speak naturally; after a pause FELRIA answers and listens again. No transcript confirmation is needed here because this mode can ONLY generate local text and speech. It cannot run commands, read private notes or use online services. Voice match is not verified; anyone nearby can be heard while the mic is active. Stop ends the session and clears its context. Up to 12 turns / 5 minutes while the unlocked app is visible.")
+            .setMessage("Speak naturally; after a pause FELRIA answers and listens again. No transcript confirmation is needed here because this mode can ONLY generate local text and speech. It cannot run commands, read private notes or use online services. When an owner profile is enrolled, each captured turn must pass the local speaker check before it reaches the brain. Otherwise anyone nearby can be heard while the mic is active. Stop ends the session and clears its context. Up to 12 turns / 5 minutes while the unlocked app is visible.")
             .setPositiveButton("Start live chat") { _, _ -> beginVoiceConversation(true, true) }
             .setNegativeButton("Cancel", null).create())
     }
@@ -3831,6 +4009,17 @@ class MainActivity : Activity() {
         if (activeDialog != null || !MicrophoneLease.available()) { endVoiceSession(false); return }
         val model = preferredInputModel()
         if (!OfflineSpeechEngine.installed(this, model)) { endVoiceSession(false); return }
+        val signature = if (ownerVoiceProfile.exists()) {
+            val profile = runCatching { ownerVoiceProfile.read() }.getOrNull()
+            if (profile == null || !OwnerSpeakerModel.ready(this)) {
+                profile?.forEach { it.fill(0f) }
+                endVoiceSession(true)
+                reply("Owner voice verification is unavailable. Reinstall the model or manage your profile after Android authentication.", publicSpeech = true)
+                addAnswerCard("Owner voice", "Protected voice requests remain blocked.", actionTitle = "Manage") { showOwnerVoice() }
+                return
+            }
+            profile
+        } else null
         stopSpeechPlayback()
         replyReached = false
         voiceTurn = VoiceTurn.LISTENING
@@ -3846,10 +4035,11 @@ class MainActivity : Activity() {
         stream = LocalSpeechStream(applicationContext, model, limitMs = mode.limitMs,
             keepRunning = { checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
             pauseMode = mode,
+            speakerProfile = signature,
             onReady = { runOnUiThread {
                 if (serial == voiceTurnSerial && unlocked && resumed && voiceTurn == VoiceTurn.LISTENING) {
                     lastMicReadyMs = SystemClock.elapsedRealtime() - begin
-                    voiceLiveCaption.text = "Listening • " + model.label
+                    voiceLiveCaption.text = if (signature != null) "Checking owner voice • speak a full sentence" else "Listening • " + model.label
                 }
             } },
             onPartial = { words -> runOnUiThread {
@@ -3870,6 +4060,10 @@ class MainActivity : Activity() {
                     endVoiceSession(false)
                     lastVoiceStatus = reason
                     refreshVoiceControls()
+                    if (signature != null && (reason.startsWith("Voice did not match") || reason.startsWith("Not enough clear"))) {
+                        reply(if (reason.startsWith("Voice did not match")) "Voice did not match the enrolled owner. I won't process that request."
+                            else "I need a longer, clear sentence to recognize your voice.", publicSpeech = true)
+                    }
                 } else if (liveConversation) {
                     acceptLiveTurn(words)
                 } else {
@@ -4179,6 +4373,11 @@ class MainActivity : Activity() {
 
     private fun requestSpeechTest(model: SpeechModelSpec) {
         if (!unlocked || !resumed || !versionApproved || !OfflineSpeechEngine.installed(this, model)) return
+        if (ownerVoiceProfile.exists()) {
+            voicePrefs.edit().putString("recognition_model", model.id).apply()
+            beginVoiceConversation(false)
+            return
+        }
         if (WakeStandby.active() || !MicrophoneLease.available()) { showMicBusy(); return }
         endVoiceSession(true)
         if (!ensureMicPermission { requestSpeechTest(model) }) return
@@ -4860,6 +5059,8 @@ class MainActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        cancelOwnerEnrollment()
+        if (ownerDownload) { OwnerSpeakerModel.cancel(); ownerDownload = false }
         cancelLocalBrain()
         brainHistory.clear()
         localBrainImport = null

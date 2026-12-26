@@ -27,6 +27,8 @@ internal class LocalSpeechStream(
     private val onLevel: (Float) -> Unit = {},
     private val pauseMode: PauseMode = PauseMode.BALANCED,
     private val onPartial: (String) -> Unit = {},
+    private val speakerProfile: List<FloatArray>? = null,
+    private val onEnrollment: ((FloatArray?) -> Unit)? = null,
     private val onComplete: (String?, String) -> Unit
 ) {
     private val cancelled = AtomicBoolean(false)
@@ -41,6 +43,23 @@ internal class LocalSpeechStream(
             var reason = "No speech recognized. Try again or choose another language."
             val samples = ShortArray(1280) // 80 ms at 16 kHz
             var held = false
+            val evidence = mutableListOf<SpeakerMatch.Evidence>()
+            var incomplete = false
+            var enrolled: FloatArray? = null
+            val protected = speakerProfile != null || onEnrollment != null
+            fun collect(json: JSONObject): String {
+                val words = json.optString("text").trim()
+                if (protected && words.isNotBlank()) {
+                    val array = json.optJSONArray("spk")
+                    val frames = json.optInt("spk_frames", 0)
+                    if (array == null || array.length() != SpeakerMatch.DIM || evidence.size >= 24) incomplete = true
+                    else {
+                        val vector = FloatArray(SpeakerMatch.DIM) { array.optDouble(it, Double.NaN).toFloat() }
+                        evidence.add(SpeakerMatch.Evidence(vector, frames))
+                    }
+                }
+                return words
+            }
             try {
                 check(!cancelled.get() && MicrophoneLease.acquire(this)) { "Microphone busy" }
                 held = true
@@ -54,9 +73,12 @@ internal class LocalSpeechStream(
                     recorder = mic
                     try {
                         check(mic.state == AudioRecord.STATE_INITIALIZED && !cancelled.get())
+                        val speaker = if (protected) OwnerSpeakerModel.open(context) else null
+                        try {
                         val recognizer = if (grammar == null) Recognizer(localModel, rate.toFloat())
                             else Recognizer(localModel, rate.toFloat(), grammar)
                         recognizer.use { r ->
+                            if (speaker != null) r.setSpeakerModel(speaker)
                             mic.startRecording()
                             check(mic.recordingState == AudioRecord.RECORDSTATE_RECORDING)
                             onReady()
@@ -100,7 +122,7 @@ internal class LocalSpeechStream(
                                 }
                                 var finalized = false
                                 if (end) {
-                                    val words = JSONObject(r.result).optString("text").trim()
+                                    val words = collect(JSONObject(r.result))
                                     if (words.isNotBlank()) { transcript.add(words); finalized = true }
                                     partial = ""
                                 } else if (now >= nextPartial) {
@@ -108,18 +130,27 @@ internal class LocalSpeechStream(
                                     nextPartial = now + 160L
                                 }
                                 val combined = transcript.preview(partial)
-                                if (combined != preview) { preview = combined; onPartial(combined) }
+                                if (combined != preview) { preview = combined; if (!protected) onPartial(combined) }
                                 onLevel(endpoint.energy(rms))
                                 if (endpoint.observe(now, rms, partial, finalized, combined) || transcript.fullLimit()) break
                             }
                             if (grammar == null && !cancelled.get() && allowed && keepRunning()) {
-                                transcript.add(JSONObject(r.finalResult).optString("text"))
+                                transcript.add(collect(JSONObject(r.finalResult)))
                                 val words = transcript.full()
-                                if (accept(words)) result = words
+                                if (onEnrollment != null) {
+                                    enrolled = SpeakerMatch.enrollment(evidence, incomplete)
+                                } else if (speakerProfile != null) {
+                                    when (SpeakerMatch.verify(speakerProfile, evidence, incomplete)) {
+                                        SpeakerMatch.Verdict.MATCH -> if (accept(words)) result = words
+                                        SpeakerMatch.Verdict.NO_MATCH -> reason = "Voice did not match the enrolled owner."
+                                        SpeakerMatch.Verdict.INSUFFICIENT -> reason = "Not enough clear owner speech. Speak a longer sentence."
+                                    }
+                                } else if (accept(words)) result = words
                             }
                             if (grammar != null && result == null && reason.startsWith("No speech"))
                                 reason = "Standby session ended."
                         }
+                        } finally { speaker?.close() }
                     } finally {
                         try { mic.stop() } catch (_: RuntimeException) {}
                         try { mic.release() } catch (_: RuntimeException) {}
@@ -130,8 +161,12 @@ internal class LocalSpeechStream(
             catch (_: LinkageError) { result = null; reason = "The offline speech library could not load." }
             finally {
                 samples.fill(0)
+                evidence.forEach { it.vector.fill(0f) }
+                speakerProfile?.forEach { it.fill(0f) }
+                if (cancelled.get()) { enrolled?.fill(0f); enrolled = null }
                 if (held) MicrophoneLease.release(this)
                 worker = null
+                if (onEnrollment != null) onEnrollment.invoke(enrolled)
                 onComplete(if (cancelled.get()) null else result, if (cancelled.get()) "Stopped." else reason)
             }
         }, if (grammar == null) "felria-local-speech" else "felria-wake")
