@@ -12,10 +12,16 @@ internal enum class TalkLanguage(val code: String, val display: String) {
     }
 
     companion object {
-        fun detect(text: String): TalkLanguage = when {
-            text.any { it in '\u0980'..'\u09ff' } -> BN
-            text.any { it in '\u0900'..'\u097f' } -> HI
-            else -> EN
+        fun detect(text: String): TalkLanguage = identify(text) ?: EN
+        fun identify(text: String): TalkLanguage? {
+            val bn = text.count { it in '\u0980'..'\u09ff' }
+            val hi = text.count { it in '\u0900'..'\u097f' }
+            if (bn > 0 || hi > 0) return if (bn >= hi) BN else HI
+            val normalized = text.lowercase(Locale.ROOT).trim()
+            if (Regex("\\b(kemon ach[ho]+|ami bhalo|amar mon kharap|amar sathe|ajke|aajker|ki korcho|khule dao|koto baje|banglay bolo)\\b").containsMatchIn(normalized)) return BN
+            if (Regex("\\b(kaisi ho|kaise ho|main thik|main theek|mera mann|mera man|mujhe|khol do|kholna|kitne baje|aaj ka mausam|hindi mein|hindi me|namaste)\\b").containsMatchIn(normalized)) return HI
+            return if (normalized.matches(Regex("(ok|okay|yes|no|yeah|sure|thanks|hmm)[.!?]*"))) null
+                else if (normalized.any { it in 'a'..'z' }) EN else null
         }
     }
 }
@@ -27,6 +33,26 @@ internal object ConversationLanguage {
         .trim().trimEnd('।', '?', '!', '.')
 
     private val aliases = mapOf(
+        "kaisi ho" to "how are you", "kaise ho" to "how are you",
+        "kemon acho" to "how are you", "kemon achho" to "how are you",
+        "কি করছো" to "how are you", "কি করছ" to "how are you",
+        "youtube khol do" to "open youtube", "youtube khule dao" to "open youtube",
+        "youtube chalu karo" to "open youtube", "youtube চালু করো" to "open youtube",
+        "ইউটিউব খুলে দাও" to "open youtube", "यूट्यूब खोल दो" to "open youtube",
+        "volume kam karo" to "volume down", "volume barhao" to "volume up",
+        "volume komao" to "volume down", "volume barao" to "volume up",
+        "kitne baje" to "what time is it", "koto baje" to "what time is it",
+        "क्या समय हुआ है" to "what time is it", "কটা বাজে" to "what time is it",
+        "amar mon kharap" to "i am sad", "mera man udas hai" to "i am sad",
+        "ami bhalo achi" to "i am happy", "main khush hoon" to "i am happy",
+        "amar sathe kotha bolo" to "talk to me", "mere saath baat karo" to "talk to me",
+        "abar bolo" to "repeat that", "ফির বলো" to "repeat that", "फिर से बोलो" to "repeat that",
+        "আবার বলো" to "repeat that", "phir se bolo" to "repeat that",
+        "hindi mein baat karo" to "speak in hindi", "banglay bolo" to "speak in bengali",
+        "বাংলায় বলো" to "speak in bengali", "हिंदी में बोलो" to "speak in hindi",
+        "हिन्दी में बोलो" to "speak in hindi", "ইংরেজিতে বলো" to "speak in english",
+        "अंग्रेज़ी में बोलो" to "speak in english",
+        "ধন্যবাদ ফেলরিয়া" to "thanks", "শুভ সকাল" to "good morning", "सुप्रभात" to "good morning",
         "नमस्ते" to "hello", "नमस्कार" to "hello", "হ্যালো" to "hello", "নমস্কার" to "hello",
         "धन्यवाद" to "thanks", "शुक्रिया" to "thanks", "ধন্যবাদ" to "thanks",
         "यूट्यूब खोलो" to "open youtube", "youtube खोलो" to "open youtube",
@@ -44,7 +70,19 @@ internal object ConversationLanguage {
     )
     fun resolve(canonical: String): String = aliases[canonical] ?: canonical
 
-    fun weather(text: String): Boolean = text.contains(Regex("weather|temperature|how cold|cold today|cold day|mausam|kitni thand|मौसम|तापमान|कितनी ठंड|আবহাওয়া|আবহাওয়া|তাপমাত্রা|আজ কত ঠান্ডা"))
+    /** Explicit language settings affect replies, not whether a request is authorized. */
+    fun requestedReply(command: String): String? = when (command) {
+        "speak in english", "reply in english", "talk in english" -> "en"
+        "speak in hindi", "reply in hindi", "talk in hindi" -> "hi"
+        "speak in bengali", "reply in bengali", "talk in bengali", "speak in bangla", "reply in bangla" -> "bn"
+        "automatic language", "auto language", "reply in my language" -> "auto"
+        else -> null
+    }
+
+    fun replyLanguage(mode: String?, words: String, previous: TalkLanguage?): TalkLanguage =
+        TalkLanguage.values().firstOrNull { it.code == mode } ?: TalkLanguage.identify(words) ?: previous ?: TalkLanguage.EN
+
+    fun weather(text: String): Boolean = text.contains(Regex("weather|temperature|how cold|cold today|cold day|mausam|kitni thand|abohawa|aajker weather|ajker weather|koto thanda|मौसम|तापमान|कितनी ठंड|আবহাওয়া|আবহাওয়া|তাপমাত্রা|আজ কত ঠান্ডা"))
     fun webTopic(text: String): Boolean =
         (text.contains(Regex("kkr|mi\\b|ipl|cricket|match|स्कोर|मैच|আইপিএল|ম্যাচ|স্কোর")) &&
             text.contains(Regex("score|win|won|wins|winning|result|आज|जीत|स्कोर|আজ|জিত|স্কোর|ফলাফল"))) ||
@@ -64,3 +102,4 @@ internal object ConversationLanguage {
         "विकिपीडिया ", "क्या है ", "कौन है ", "উইকিপিডিয়া ", "সম্পর্কে বলো ").firstOrNull { text.startsWith(it) }
         ?.let { text.removePrefix(it).trim() } ?: text
 }
+

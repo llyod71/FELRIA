@@ -28,6 +28,8 @@ internal class LocalSpeechStream(
     private val pauseMode: PauseMode = PauseMode.BALANCED,
     private val onPartial: (String) -> Unit = {},
     private val speakerProfile: List<FloatArray>? = null,
+    private val multilingualLanguage: String? = null,
+    private val onDecoding: () -> Unit = {},
     private val onEnrollment: ((FloatArray?) -> Unit)? = null,
     private val onComplete: (String?, String) -> Unit
 ) {
@@ -46,10 +48,15 @@ internal class LocalSpeechStream(
             val evidence = mutableListOf<SpeakerMatch.Evidence>()
             var incomplete = false
             var enrolled: FloatArray? = null
+            val multilingual = multilingualLanguage != null && grammar == null && onEnrollment == null
+            val pcm = if (multilingual) FloatArray(480000) else null
+            var pcmCount = 0
+            var decodeMultilingual = false
             val protected = speakerProfile != null || onEnrollment != null
+            var voicedSinceFinal = 0
             fun collect(json: JSONObject): String {
                 val words = json.optString("text").trim()
-                if (protected && words.isNotBlank()) {
+                if (protected && (words.isNotBlank() || (multilingual && (json.has("spk") || voicedSinceFinal >= 3)))) {
                     val array = json.optJSONArray("spk")
                     val frames = json.optInt("spk_frames", 0)
                     if (array == null || array.length() != SpeakerMatch.DIM || evidence.size >= 24) incomplete = true
@@ -58,6 +65,7 @@ internal class LocalSpeechStream(
                         evidence.add(SpeakerMatch.Evidence(vector, frames))
                     }
                 }
+                voicedSinceFinal = 0
                 return words
             }
             try {
@@ -85,6 +93,7 @@ internal class LocalSpeechStream(
                             val started = SystemClock.elapsedRealtime()
                             val until = started + limitMs
                             val endpoint = TurnEndpoint(pauseMode, started)
+                            val multiEndpoint = MultilingualEndpoint(pauseMode, started)
                             val transcript = TurnTranscript()
                             var nextGuard = 0L
                             var nextPartial = 0L
@@ -109,6 +118,12 @@ internal class LocalSpeechStream(
                                     }
                                     rms = sqrt(sum / n).toFloat()
                                 }
+                                if (pcm != null) {
+                                    if (rms > .010f) voicedSinceFinal++
+                                    val keep = minOf(n, pcm.size - pcmCount)
+                                    for (i in 0 until keep) pcm[pcmCount + i] = samples[i] / 32768f
+                                    pcmCount += keep
+                                }
                                 val end = r.acceptWaveForm(samples, n)
                                 samples.fill(0)
                                 val now = SystemClock.elapsedRealtime()
@@ -130,9 +145,14 @@ internal class LocalSpeechStream(
                                     nextPartial = now + 160L
                                 }
                                 val combined = transcript.preview(partial)
-                                if (combined != preview) { preview = combined; if (!protected) onPartial(combined) }
-                                onLevel(endpoint.energy(rms))
-                                if (endpoint.observe(now, rms, partial, finalized, combined) || transcript.fullLimit()) break
+                                if (combined != preview) { preview = combined; if (!protected && !multilingual) onPartial(combined) }
+                                if (multilingual) {
+                                    onLevel(multiEndpoint.energy(rms))
+                                    if (multiEndpoint.observe(now, rms) || pcmCount >= 480000) break
+                                } else {
+                                    onLevel(endpoint.energy(rms))
+                                    if (endpoint.observe(now, rms, partial, finalized, combined) || transcript.fullLimit()) break
+                                }
                             }
                             if (grammar == null && !cancelled.get() && allowed && keepRunning()) {
                                 transcript.add(collect(JSONObject(r.finalResult)))
@@ -141,11 +161,15 @@ internal class LocalSpeechStream(
                                     enrolled = SpeakerMatch.enrollment(evidence, incomplete)
                                 } else if (speakerProfile != null) {
                                     when (SpeakerMatch.verify(speakerProfile, evidence, incomplete)) {
-                                        SpeakerMatch.Verdict.MATCH -> if (accept(words)) result = words
+                                        SpeakerMatch.Verdict.MATCH -> {
+                                            if (multilingual) decodeMultilingual = multiEndpoint.enough()
+                                            else if (accept(words)) result = words
+                                        }
                                         SpeakerMatch.Verdict.NO_MATCH -> reason = "Voice did not match the enrolled owner."
                                         SpeakerMatch.Verdict.INSUFFICIENT -> reason = "Not enough clear owner speech. Speak a longer sentence."
                                     }
-                                } else if (accept(words)) result = words
+                                } else if (multilingual) decodeMultilingual = multiEndpoint.enough()
+                                else if (accept(words)) result = words
                             }
                             if (grammar != null && result == null && reason.startsWith("No speech"))
                                 reason = "Standby session ended."
@@ -157,10 +181,20 @@ internal class LocalSpeechStream(
                         recorder = null
                     }
                 }
+                // Do not run neural inference until the recorder and Vosk have been released.
+                if (decodeMultilingual && pcm != null && !cancelled.get() && keepRunning()) {
+                    onDecoding()
+                    val audio = pcm.copyOf(pcmCount)
+                    try {
+                        val words = MultilingualSpeech.transcribe(context, audio, multilingualLanguage!!)
+                        if (!cancelled.get() && keepRunning() && accept(words)) result = words
+                    } finally { audio.fill(0f) }
+                }
             } catch (_: Exception) { result = null; reason = "Microphone or offline model unavailable. Try again." }
             catch (_: LinkageError) { result = null; reason = "The offline speech library could not load." }
             finally {
                 samples.fill(0)
+                pcm?.fill(0f)
                 evidence.forEach { it.vector.fill(0f) }
                 speakerProfile?.forEach { it.fill(0f) }
                 if (cancelled.get()) { enrolled?.fill(0f); enrolled = null }

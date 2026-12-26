@@ -2,6 +2,7 @@ package com.felria.assistant
 
 import android.app.Activity
 import com.felria.assistant.voice.LocalSpeechStream
+import com.felria.assistant.voice.MultilingualSpeech
 import com.felria.assistant.voice.OwnerVoiceProfile
 import com.felria.assistant.voice.OwnerSpeakerModel
 import com.felria.assistant.voice.SpeakerMatch
@@ -213,6 +214,7 @@ class MainActivity : Activity() {
     private var captureSerial = 0L
     private var pendingVoiceSample: ByteArray? = null
     private var replyLanguage = TalkLanguage.EN
+    private var lastConversationLanguage: TalkLanguage? = null
     private var researchSerial = 0L
     private var researchThread: Thread? = null
     private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
@@ -361,6 +363,7 @@ class MainActivity : Activity() {
         if (ownerDownload) { OwnerSpeakerModel.cancel(); ownerDownload = false }
         cancelLocalBrain()
         brainHistory.clear()
+        lastConversationLanguage = null
         selectionSerial++
         resumed = false
         window.decorView.removeCallbacks(voiceTicker)
@@ -397,6 +400,7 @@ class MainActivity : Activity() {
         cancelOwnerEnrollment()
         cancelLocalBrain()
         brainHistory.clear()
+        lastConversationLanguage = null
         localDialogue.reset()
         endVoiceSession(false)
         cancelIntelligence()
@@ -763,6 +767,7 @@ class MainActivity : Activity() {
             dashboardTile("✦", "Intelligence Core", "Research and reasoning") { showIntelligence() },
             dashboardTile("⌕", "Online research", "Search public sources") { openSearchPage() },
             dashboardTile("◖", "Voice studio", "Natural neural voices & pace") { showVoiceStudio() },
+            dashboardTile("◌", "Languages", "Automatic, English, हिन्दी, বাংলা") { showLanguageCenter() },
             dashboardTile("◌", "Offline speech models", "Speech recognition") { openOfflineSpeechLab() },
             dashboardTile("◉", "Hey FELRIA", "Background wake standby") { showBackgroundWake() },
             dashboardTile("◌", "Voice conversation", "Follow-up turns with review") { showConversationMode() },
@@ -801,6 +806,7 @@ class MainActivity : Activity() {
             dashboardTile("◉", "System assistant", "Default assistant setup") { showSystemAssistantSettings() },
             dashboardTile("◖", "Voice studio", "Neural voice, pace & live test") { showVoiceStudio() },
             dashboardTile("◉", "Voice intelligence", "Listening and speaking preferences") { showVoiceIntelligence() },
+            dashboardTile("◌", "Languages", "Speech and conversation language") { showLanguageCenter() },
             dashboardTile("◉", "Live conversation", "Private speech-to-reply dialogue") { showLiveConversation() },
             dashboardTile("◇", "Owner voice", "Enroll / manage local speaker check") { showOwnerVoice() },
             dashboardTile("◖", "Android fallback voice", "Choose an installed offline voice") { showVoiceOptions() },
@@ -1156,10 +1162,13 @@ class MainActivity : Activity() {
         cancelIntelligence()
         // New requests supersede an older queued internet question.
         cancelWaitingResearch(false)
-        replyLanguage = TalkLanguage.detect(raw)
+        replyLanguage = conversationLanguage(raw)
         val original = AutomaticRouter.command(ConversationLanguage.canonical(raw))
         val command = ConversationLanguage.resolve(original)
         val l = replyLanguage
+        val requested = ConversationLanguage.requestedReply(command)
+        if (requested != null) { setReplyLanguage(requested); return }
+        if (command in listOf("language settings", "languages", "speech language")) { showLanguageCenter(); return }
         if (command in listOf("voice intelligence", "voice settings", "speech settings")) {
             showVoiceIntelligence(); return
         }
@@ -3223,7 +3232,7 @@ class MainActivity : Activity() {
         box.addView(leftLabel("Listening", 17f, Color.WHITE, true))
         box.addView(leftLabel("Local streaming recognition keeps your words together across pauses. Reviewed mode confirms each command; Live conversation replies automatically using the local brain only.", 13f, muted))
         box.addView(secondaryButton("Pause tolerance: " + pauseMode().label) { choosePauseMode() })
-        box.addView(secondaryButton("Language: " + preferredInputModel().label) { openOfflineSpeechLab() })
+        box.addView(secondaryButton("Language: " + speechLanguageLabel()) { showLanguageCenter() })
         box.addView(secondaryButton(if (liveCaptions()) "Live captions: ON" else "Live captions: OFF") {
             voicePrefs.edit().putBoolean("live_captions_v2", !liveCaptions()).apply()
             showVoiceIntelligence()
@@ -3627,6 +3636,142 @@ class MainActivity : Activity() {
             ?: if (Locale.getDefault().language == "hi") SpeechModelSpec.HI else englishWakeModel() ?: preferredEnglishModel()
     }
 
+    private fun multilingualLanguage(): String? = when (val setting = voicePrefs.getString("multilingual_input", "legacy")) {
+        "auto" -> ""
+        "en", "hi", "bn" -> setting
+        else -> null
+    }
+
+    private fun conversationInputModel(): SpeechModelSpec =
+        if (multilingualLanguage() != null) englishWakeModel() ?: preferredEnglishModel() else preferredInputModel()
+    private fun speechLanguageLabel(): String = when (multilingualLanguage()) {
+        "" -> "Automatic • multilingual"
+        "en" -> "English • multilingual"
+        "hi" -> "हिन्दी • multilingual"
+        "bn" -> "বাংলা • multilingual"
+        else -> preferredInputModel().label
+    }
+    private fun conversationLanguage(words: String): TalkLanguage {
+        val value = ConversationLanguage.replyLanguage(voicePrefs.getString("reply_language", "auto"), words, lastConversationLanguage)
+        lastConversationLanguage = value
+        return value
+    }
+    private fun setReplyLanguage(mode: String) {
+        voicePrefs.edit().putString("reply_language", mode).apply()
+        val value = ConversationLanguage.replyLanguage(mode, "", lastConversationLanguage)
+        lastConversationLanguage = value
+        replyLanguage = value
+        reply(if (mode == "auto") value.text("I'll reply in the language you use.", "मैं तुम्हारी भाषा में जवाब दूँगी।", "তুমি যে ভাষায় বলবে, আমি সেই ভাষাতেই উত্তর দেব।") else value.text(
+            "Of course, I'll reply in English.", "ज़रूर, अब मैं हिन्दी में बात करूँगी।", "অবশ্যই, এখন আমি বাংলায় কথা বলব।"), publicSpeech = true)
+    }
+    private fun showLanguageCenter() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val panel = vertical().apply { setPadding(dp(18), dp(6), dp(18), dp(12)) }
+        panel.addView(leftLabel("Speech recognition", 18f, Color.WHITE, true))
+        panel.addView(leftLabel(speechLanguageLabel() + " • " + if (MultilingualSpeech.installed(this)) "Multilingual pack installed" else "Optional one-time ~104 MB download", 13f, muted))
+        panel.addView(leftLabel("Automatic mode detects the spoken language per turn; English, Hindi and Bengali may also be selected explicitly. This experimental compact model decodes after the microphone stops, and may mishear mixed or noisy speech.", 13f, muted))
+        panel.addView(secondaryButton("Choose input language") { chooseMultilingualInput() })
+        panel.addView(secondaryButton(if (MultilingualSpeech.installed(this)) "Remove / reinstall multilingual pack" else "Download multilingual speech") {
+            if (MultilingualSpeech.installed(this)) {
+                present(AlertDialog.Builder(this).setTitle("Remove multilingual model?")
+                    .setMessage("Only public model files are removed. Your encrypted voice profile is unchanged.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ ->
+                        endVoiceSession(true)
+                        Thread {
+                            val removed = runCatching { MultilingualSpeech.remove(applicationContext) }.getOrDefault(false)
+                            runOnUiThread { if (unlocked && resumed && !isDestroyed) {
+                                if (removed) showLanguageCenter() else reply("Could not remove the language pack.", publicSpeech = true)
+                            } }
+                        }.start()
+                    }.create())
+            } else confirmMultilingualDownload { showLanguageCenter() }
+        })
+        panel.addView(leftLabel("Reply language", 18f, Color.WHITE, true))
+        val replyMode = voicePrefs.getString("reply_language", "auto")
+        panel.addView(secondaryButton("Replies: " + when (replyMode) {
+            "en" -> "English"; "hi" -> "हिन्दी"; "bn" -> "বাংলা"; else -> "Follow your language"
+        }) { chooseReplyLanguage() })
+        panel.addView(leftLabel("English uses FELRIA's neural voice when installed. Hindi and Bengali require installed Android offline voices and the matching privacy permission; if unavailable, replies stay as text.", 13f, muted))
+        panel.addView(secondaryButton("Hear Hindi sample") { activeDialog?.dismiss(); reply("नमस्ते, मैं FELRIA हूँ। आज तुम कैसे हो?", publicSpeech = true) })
+        panel.addView(secondaryButton("Hear Bengali sample") { activeDialog?.dismiss(); reply("হ্যালো, আমি FELRIA। আজ তুমি কেমন আছো?", publicSpeech = true) })
+        panel.addView(secondaryButton("Offline voice settings") { showVoiceOptions() })
+        panel.addView(secondaryButton("Lightweight single-language models") { showOfflineSpeechLab() })
+        present(AlertDialog.Builder(this).setTitle("Languages & conversation").setView(ScrollView(this).apply { addView(panel) })
+            .setNegativeButton("Close", null).create())
+    }
+    private fun chooseMultilingualInput() {
+        val modes = arrayOf("auto", "en", "hi", "bn", "legacy")
+        val labels = arrayOf("Automatic language detection", "English", "हिन्दी / Hindi", "বাংলা / Bengali", "Lightweight single-language model")
+        present(AlertDialog.Builder(this).setTitle("Listening language")
+            .setSingleChoiceItems(labels, modes.indexOf(voicePrefs.getString("multilingual_input", "legacy")).coerceAtLeast(0)) { dialog, index ->
+                endVoiceSession(true)
+                voicePrefs.edit().putString("multilingual_input", modes[index]).apply()
+                dialog.dismiss()
+                if (modes[index] == "legacy") showOfflineSpeechLab()
+                else if (!MultilingualSpeech.installed(this)) confirmMultilingualDownload { showLanguageCenter() }
+                else showLanguageCenter()
+            }.setNegativeButton("Cancel", null).create())
+    }
+    private fun chooseReplyLanguage() {
+        val modes = arrayOf("auto", "en", "hi", "bn")
+        present(AlertDialog.Builder(this).setTitle("Reply language")
+            .setSingleChoiceItems(arrayOf("Follow your language", "English", "हिन्दी", "বাংলা"), modes.indexOf(voicePrefs.getString("reply_language", "auto")).coerceAtLeast(0)) { dialog, index ->
+                voicePrefs.edit().putString("reply_language", modes[index]).apply()
+                lastConversationLanguage = null
+                dialog.dismiss()
+                showLanguageCenter()
+            }.setNegativeButton("Cancel", null).create())
+    }
+    private fun confirmMultilingualDownload(next: () -> Unit) {
+        if (!unlocked || !resumed || !versionApproved) return
+        if (MultilingualSpeech.installed(this)) { next(); return }
+        present(AlertDialog.Builder(this).setTitle("Prepare multilingual speech")
+            .setMessage("Download the public ~104 MB speech model once. It then processes audio locally, with no audio sent online. The English support model is still needed for voice checks. Prefer Wi-Fi and at least 230 MB free storage.")
+            .setNegativeButton("Not now", null)
+            .setPositiveButton("Download") { _, _ -> downloadMultilingual(next) }.create())
+    }
+    private fun downloadMultilingual(next: () -> Unit) {
+        if (!unlocked || !resumed || !versionApproved) return
+        if (PrivacyPolicy.networkLocked(this)) {
+            present(AlertDialog.Builder(this).setTitle("Network lockdown")
+                .setMessage("Allow public model downloads in Privacy Shield, then retry.")
+                .setPositiveButton("Privacy shield") { _, _ -> showPrivacyShield() }.setNegativeButton("Close", null).create())
+            return
+        }
+        val network = LiveResearch.network(this)
+        if (network == null) {
+            present(AlertDialog.Builder(this).setTitle("Internet needed once")
+                .setMessage("Turn on Wi-Fi or mobile data, then tap Retry. Speech will remain offline after setup.")
+                .setPositiveButton("Retry") { _, _ -> downloadMultilingual(next) }.setNegativeButton("Cancel", null).create())
+            return
+        }
+        endVoiceSession(true); WakeStandby.stop(this); cancelOfflineSpeech(); stopSpeechPlayback()
+        val serial = ++speechSerial
+        val panel = vertical().apply { setPadding(dp(18), dp(10), dp(18), dp(10)) }
+        val status = leftLabel("Preparing public speech model…", 15f, muted)
+        val bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
+        panel.addView(status); panel.addView(bar, LinearLayout.LayoutParams(-1, dp(12)))
+        val dialog = AlertDialog.Builder(this).setTitle("Multilingual speech").setView(panel).setCancelable(false)
+            .setNegativeButton("Cancel") { _, _ -> cancelOfflineSpeech() }.create()
+        present(dialog)
+        val worker = Thread {
+            val ok = try { MultilingualSpeech.install(applicationContext, network) { percent ->
+                runOnUiThread { if (serial == speechSerial && activeDialog === dialog) {
+                    bar.progress = percent; status.text = if (percent >= 95) "Checking files…" else "Downloading • $percent%"
+                } }
+            }; true } catch (_: Exception) { false } catch (_: LinkageError) { false }
+            runOnUiThread {
+                if (serial != speechSerial || !unlocked || !resumed || !versionApproved || isDestroyed) return@runOnUiThread
+                speechWorker = null; dialog.dismiss()
+                if (ok) next() else present(AlertDialog.Builder(this).setTitle("Language setup failed")
+                    .setMessage("Check free storage, internet and Network Lockdown. No speech was sent.")
+                    .setPositiveButton("Retry") { _, _ -> downloadMultilingual(next) }
+                    .setNegativeButton("Close", null).create())
+            }
+        }
+        speechWorker = worker; worker.start()
+    }
+
     private fun openVoiceInput() {
         if (!unlocked || !resumed || !versionApproved) return
         // Tap during listening to finalize, or during speech to interrupt safely.
@@ -3936,8 +4081,10 @@ class MainActivity : Activity() {
         transcript.text = question
         transcript.visibility = View.VISIBLE
         clearAnswerDetails()
-        replyLanguage = TalkLanguage.detect(question)
+        replyLanguage = conversationLanguage(question)
         val language = replyLanguage
+        val requested = ConversationLanguage.requestedReply(ConversationLanguage.resolve(ConversationLanguage.canonical(question)))
+        if (requested != null) { setReplyLanguage(requested); return }
         // Explicit identity is truthful and quick. All other utterances go only to
         // local inference; NEVER call execute(), routeQuestion(), tools or network.
         if (LiveConversation.privateCredential(question)) {
@@ -3981,7 +4128,12 @@ class MainActivity : Activity() {
                 else showMicBusy()
                 return
             }
-            val model = preferredInputModel()
+            val multi = multilingualLanguage()
+            if (multi != null && !MultilingualSpeech.installed(this)) {
+                confirmMultilingualDownload { beginVoiceConversation(continuous, live) }
+                return
+            }
+            val model = conversationInputModel()
             if (!OfflineSpeechEngine.installed(this, model)) {
                 beginSpeechModelInstall(model) { beginVoiceConversation(continuous, live) }
                 return
@@ -4007,7 +4159,9 @@ class MainActivity : Activity() {
             endVoiceSession(false); return
         }
         if (activeDialog != null || !MicrophoneLease.available()) { endVoiceSession(false); return }
-        val model = preferredInputModel()
+        val multi = multilingualLanguage()
+        if (multi != null && !MultilingualSpeech.installed(this)) { endVoiceSession(false); showLanguageCenter(); return }
+        val model = conversationInputModel()
         if (!OfflineSpeechEngine.installed(this, model)) { endVoiceSession(false); return }
         val signature = if (ownerVoiceProfile.exists()) {
             val profile = runCatching { ownerVoiceProfile.read() }.getOrNull()
@@ -4021,6 +4175,7 @@ class MainActivity : Activity() {
             profile
         } else null
         stopSpeechPlayback()
+        if (multi != null) neuralVoice.unload()
         replyReached = false
         voiceTurn = VoiceTurn.LISTENING
         val serial = ++voiceTurnSerial
@@ -4036,10 +4191,18 @@ class MainActivity : Activity() {
             keepRunning = { checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
             pauseMode = mode,
             speakerProfile = signature,
+            multilingualLanguage = multi,
+            onDecoding = { runOnUiThread {
+                if (serial == voiceTurnSerial && unlocked && resumed) {
+                    voiceCore.preparing()
+                    hologramStatus.text = "UNDERSTANDING LOCALLY"
+                    voiceLiveCaption.text = "Microphone released • decoding your words"
+                }
+            } },
             onReady = { runOnUiThread {
                 if (serial == voiceTurnSerial && unlocked && resumed && voiceTurn == VoiceTurn.LISTENING) {
                     lastMicReadyMs = SystemClock.elapsedRealtime() - begin
-                    voiceLiveCaption.text = if (signature != null) "Checking owner voice • speak a full sentence" else "Listening • " + model.label
+                    voiceLiveCaption.text = if (signature != null) "Checking owner voice • speak a full sentence" else "Listening • " + speechLanguageLabel()
                 }
             } },
             onPartial = { words -> runOnUiThread {
@@ -4229,13 +4392,13 @@ class MainActivity : Activity() {
                 .setNegativeButton("Back") { _, _ -> showOfflineSpeechLab() }
                 .setNeutralButton("Remove model") { _, _ -> confirmRemoveSpeechModel(model) }
                 .setPositiveButton("Tap to speak") { _, _ ->
-                    voicePrefs.edit().putString("recognition_model", model.id).apply()
+                    voicePrefs.edit().putString("recognition_model", model.id).putString("multilingual_input", "legacy").apply()
                     requestSpeechTest(model)
                 }
                 .create())
         } else {
             beginSpeechModelInstall(model) {
-                voicePrefs.edit().putString("recognition_model", model.id).apply()
+                voicePrefs.edit().putString("recognition_model", model.id).putString("multilingual_input", "legacy").apply()
                 requestSpeechTest(model)
             }
         }
@@ -4374,7 +4537,7 @@ class MainActivity : Activity() {
     private fun requestSpeechTest(model: SpeechModelSpec) {
         if (!unlocked || !resumed || !versionApproved || !OfflineSpeechEngine.installed(this, model)) return
         if (ownerVoiceProfile.exists()) {
-            voicePrefs.edit().putString("recognition_model", model.id).apply()
+            voicePrefs.edit().putString("recognition_model", model.id).putString("multilingual_input", "legacy").apply()
             beginVoiceConversation(false)
             return
         }
