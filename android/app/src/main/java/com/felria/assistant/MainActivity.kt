@@ -121,6 +121,10 @@ class MainActivity : Activity() {
     private var intelligenceDialog: AlertDialog? = null
     private var importChoice: SpeechModelSpec? = null
     private var pendingImport: Pair<SpeechModelSpec, Uri>? = null
+    // A system picker returns access only to the one selected row/file. Never persist it.
+    private var selectionRequest = 0
+    private var pendingSelection: Triple<Int, Uri, Long>? = null
+    private var selectionSerial = 0L
     private val appVersion by lazy { packageManager.getPackageInfo(packageName, 0).longVersionCode }
     private var resumed = false
     private var pendingAssistantDestination: AssistantLaunchRequest.Destination? = null
@@ -302,10 +306,12 @@ class MainActivity : Activity() {
         if (pendingImport != null) {
             window.decorView.post { resumeManualImport() }
         }
+        if (pendingSelection != null) window.decorView.post { resumeSelectedItem() }
         if (unlocked && versionApproved) window.decorView.post { resumePendingResearch(); resumeMicAfterPermission() }
     }
 
     override fun onPause() {
+        selectionSerial++
         resumed = false
         window.decorView.removeCallbacks(voiceTicker)
         endVoiceSession(false)
@@ -443,7 +449,7 @@ class MainActivity : Activity() {
         val selected = FelriaVoiceInteractionService.isSelected(this)
         present(AlertDialog.Builder(this)
             .setTitle("What FELRIA can do")
-            .setMessage("Available in this build\n• Tap Mic for local streaming speech, automatic pause detection and transcript review.\n• Opt-in conversation mode follows up after a reply.\n• Enable Hey FELRIA standby while the app is visible; a wake outside the app opens a notification.\n• Speak replies using installed local voices.\n• Action Core: launch installed apps, request playback and adjust volume, prepare alarms, timers, events and email drafts.\n• Ask a public question for research. Online questions need internet and your approval.\n• Explore private memory, privacy controls and the learning journal.\n\nSystem assistant: " +
+            .setMessage("Available in this build\n• Tap Mic for local streaming speech, automatic pause detection and transcript review.\n• Opt-in conversation mode follows up after a reply.\n• Enable Hey FELRIA standby while the app is visible; a wake outside the app opens a notification.\n• Speak replies using installed local voices.\n• Command Center: device status, settings panels, media, navigation, selected files, contacts, SMS drafts and reviewed routines.\n• Action Core: launch apps, prepare alarms, timers, events and email drafts.\n• Ask a public question for research. Online questions need internet and your approval.\n• Explore private memory, privacy controls and the learning journal.\n\nSystem assistant: " +
                 (if (selected) "Selected" else "Not selected") +
                 ". Android owner authentication is required before using the shortcuts. The upgrade word is only for manual upgrades.\n\nIn development\n• Speaker verification, dedicated low-power keyword model and call controls.\n• Live screen reading and connected inbox access.\n• Broader language and intelligence support.")
             .setPositiveButton("Explore tools") { _, _ -> if (unlocked && resumed) navigateAssistant("tools") }
@@ -677,6 +683,7 @@ class MainActivity : Activity() {
         toolsPanel.addView(pageHeading("Tools", "Explore what FELRIA can help you with."))
         listOf(
             dashboardTile("✦", "Capabilities", "Explore supported features") { showCapabilitiesGuide() },
+            dashboardTile("⌘", "Command Center", "Phone tools, routines and actions") { showCommandCenter() },
             dashboardTile("⌘", "Action Core", "Apps, media, alarms, calendar & mail") { showActionCore() },
             dashboardTile("◉", "System assistant", "Default assistant setup") { showSystemAssistantSettings() },
             dashboardTile("✦", "Intelligence Core", "Research and reasoning") { showIntelligence() },
@@ -1068,6 +1075,7 @@ class MainActivity : Activity() {
         val original = AutomaticRouter.command(ConversationLanguage.canonical(raw))
         val command = ConversationLanguage.resolve(original)
         val l = replyLanguage
+        if (runExpandedCommand(command, raw)) return
         when {
             voiceTurn == VoiceTurn.THINKING && command in listOf("repeat that", "repeat your last answer", "say that again") ->
                 reply(voiceContext.lastOrNull()?.second ?: "There is no earlier reply in this voice session.")
@@ -1138,6 +1146,264 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showCommandCenter() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val choices = arrayOf("Phone status", "List apps", "Internet settings", "Bluetooth settings",
+            "Display settings", "Battery saver", "Open camera", "Open downloads", "Read a text file",
+            "Open contacts", "Call a contact", "Draft text message", "Open maps", "Order food",
+            "Set timer for five minutes", "Set volume to forty percent",
+            "Pause music then set volume to 30 percent then open Spotify", "Action Core")
+        present(AlertDialog.Builder(this).setTitle("Command Center")
+            .setItems(choices) { _, i ->
+                if (unlocked && resumed && versionApproved) execute(choices[i])
+            }.setNegativeButton("Close", null).create())
+    }
+
+    private fun runExpandedCommand(command: String, raw: String): Boolean {
+        val action = CommandEngine.parse(command, raw) ?: return false
+        if (!unlocked || !resumed || !versionApproved) return true
+        when (action) {
+            CommandEngine.Command.Catalog -> { actionStatus("Choose a supported phone command."); showCommandCenter() }
+            CommandEngine.Command.Apps -> { actionStatus("Choose an installed application."); showInstalledApps() }
+            CommandEngine.Command.Files -> {
+                transcript.text = "Private file selection"
+                launchSelectedItem(907, CommandEngine.pickText(), "Choose a plain-text document to inspect.")
+            }
+            is CommandEngine.Command.Help -> actionStatus(action.message)
+            is CommandEngine.Command.Core -> runPhoneAction(command, raw, action.action)
+            is CommandEngine.Command.Routine -> showRoutine(action.steps)
+            is CommandEngine.Command.Status -> {
+                try { reply(CommandEngine.status(this, action.kind)) }
+                catch (_: RuntimeException) { actionStatus("Device status is unavailable.") }
+            }
+            is CommandEngine.Command.Panel -> phoneHandoff(CommandEngine.panel(action.key),
+                "Opening the Android settings panel. Make the change there.")
+            is CommandEngine.Command.Tool -> {
+                val intent = if (action.key == "files")
+                    PhoneActionCore.appIntent(this, "My Files") ?: CommandEngine.tool("downloads")
+                    else CommandEngine.tool(action.key)
+                phoneHandoff(intent, if (action.key == "camera" || action.key == "video")
+                    "Opening the camera. You control capture." else "Opening the requested tool.")
+            }
+            is CommandEngine.Command.MapSearch -> {
+                if (PrivacyPolicy.networkLocked(this)) actionStatus("Network lockdown is on. Maps may use the internet.")
+                else {
+                    transcript.text = "Map request"
+                    phoneHandoff(CommandEngine.map(action.query), "Opening the map provider. Review the destination and directions there.")
+                }
+            }
+            is CommandEngine.Command.Contact -> {
+                transcript.text = "Private contact selection"
+                // A user-selected phone-number row grants only temporary access to that row.
+                actionStatus("Choose the contact you want to call. FELRIA will not place a call automatically.")
+                val name = if (action.name.equals("a contact", true)) "the intended contact" else action.name
+                presentSensitive(AlertDialog.Builder(this).setTitle("Call by contact")
+                    .setMessage("Choose $name in Android's contact picker. Review the selected number before opening the dialer.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Choose contact") { _, _ ->
+                        if (unlocked && resumed && versionApproved)
+                            launchSelectedItem(906, CommandEngine.pickPhone(), "Choose the contact number.")
+                    }.create())
+            }
+            is CommandEngine.Command.TextDraft -> {
+                transcript.text = "Private text draft"
+                actionStatus("Review the recipient and text before handing it to Messages.")
+                showTextDraft(action.number, action.message)
+            }
+            is CommandEngine.Command.Delivery -> {
+                if (PrivacyPolicy.networkLocked(this)) actionStatus("Network lockdown is on. Delivery applications may use the internet.")
+                else {
+                    val intent = PhoneActionCore.appIntent(this, action.app)
+                    if (intent == null) actionStatus("The delivery application is not installed or uniquely matched.")
+                    else phoneHandoff(intent, "Opening the delivery app. You choose the items, review the cost and place any order yourself.")
+                }
+            }
+        }
+        return true
+    }
+
+    private fun showInstalledApps() {
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val pm = packageManager
+        val entries = pm.queryIntentActivities(launcher, 0)
+            .filter { it.activityInfo.packageName != packageName }
+            .distinctBy { it.activityInfo.packageName }.sortedBy { it.loadLabel(pm).toString().lowercase(Locale.ROOT) }
+        if (entries.isEmpty()) { actionStatus("No visible launchable applications were found."); return }
+        present(AlertDialog.Builder(this).setTitle("Installed apps")
+            .setItems(entries.map { it.loadLabel(pm).toString() }.toTypedArray()) { _, i ->
+                if (unlocked && resumed && versionApproved) {
+                    val intent = pm.getLaunchIntentForPackage(entries[i].activityInfo.packageName)
+                    if (intent != null) phoneHandoff(intent, "Opening the chosen application.")
+                    else actionStatus("That application is unavailable.")
+                }
+            }.setNegativeButton("Close", null).create())
+    }
+
+    private fun showRoutine(steps: List<PhoneActionCore.Action>) {
+        val summary = steps.mapIndexed { i, step -> "${i + 1}. ${CommandEngine.describe(step)}" }.joinToString("\n")
+        actionStatus("Review the complete routine before running it.")
+        present(AlertDialog.Builder(this).setTitle("Review routine")
+            .setMessage(summary + "\n\nOnly the last step may open an app or system screen. A media command is a request, not proof of playback.")
+            .setNegativeButton("Cancel") { _, _ -> actionStatus("Routine cancelled. Nothing was run.") }
+            .setPositiveButton("Run routine") { _, _ ->
+                if (unlocked && resumed && versionApproved) runRoutine(steps)
+            }.create())
+    }
+
+    private fun runRoutine(steps: List<PhoneActionCore.Action>) {
+        if (!unlocked || !resumed || !versionApproved) return
+        val last = steps.lastOrNull() ?: return
+        val handoff = when (last) {
+            is PhoneActionCore.Action.Launch -> PhoneActionCore.appIntent(this, last.label)
+            is PhoneActionCore.Action.Alarm -> PhoneActionCore.alarmIntent(last)
+            is PhoneActionCore.Action.Timer -> PhoneActionCore.timerIntent(last)
+            else -> null
+        }
+        if (last is PhoneActionCore.Action.Launch && handoff == null) {
+            actionStatus("The last app could not be found. Nothing was run."); return
+        }
+        actionStatus("Running your reviewed routine.")
+        val completed = mutableListOf<String>()
+        try {
+            steps.forEachIndexed { index, step ->
+                if (!unlocked || !resumed || !versionApproved) {
+                    actionStatus("Routine stopped after ${completed.size} step(s)."); return
+                }
+                when (step) {
+                    is PhoneActionCore.Action.Volume -> completed.add("Media volume: ${PhoneActionCore.volume(this, step.percent)}%")
+                    is PhoneActionCore.Action.Media -> {
+                        PhoneActionCore.media(this, step)
+                        completed.add("${step.description} requested")
+                    }
+                    else -> {
+                        if (index != steps.lastIndex || handoff == null) {
+                            actionStatus("Routine stopped at an unsupported action."); return
+                        }
+                        phoneHandoff(handoff, (completed + "Opening last step for review.").joinToString("\n"))
+                        return
+                    }
+                }
+            }
+            actionStatus(completed.joinToString("\n"))
+        } catch (_: RuntimeException) {
+            actionStatus("Routine stopped after ${completed.size} step(s). Earlier changes may remain.")
+        }
+    }
+
+    private fun launchSelectedItem(code: Int, intent: Intent, message: String) {
+        if (!unlocked || !resumed || !versionApproved || selectionRequest != 0) return
+        actionStatus(message)
+        selectionRequest = code
+        try { startActivityForResult(intent, code) }
+        catch (_: RuntimeException) { selectionRequest = 0; actionStatus("No compatible picker is available.") }
+    }
+
+    private fun resumeSelectedItem() {
+        if (!resumed || isDestroyed || isFinishing) return
+        val item = pendingSelection ?: return
+        pendingSelection = null
+        if (SystemClock.elapsedRealtime() - item.third > 120000L) return
+        val action: () -> Unit = {
+            if (unlocked && resumed && versionApproved && SystemClock.elapsedRealtime() - item.third <= 120000L)
+                readSelectedItem(item.first, item.second)
+        }
+        if (unlocked && versionApproved) action() else requestOwnerAccess(action)
+    }
+
+    private fun readSelectedItem(code: Int, uri: Uri) {
+        if (!unlocked || !resumed || !versionApproved || uri.scheme != "content") return
+        val serial = ++selectionSerial
+        actionStatus("Reading only the item you chose.")
+        Thread {
+            try {
+                if (code == 906) {
+                    val phone = android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER
+                    val name = android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
+                    val chosen = contentResolver.query(uri, arrayOf(phone, name), null, null, null)?.use { c ->
+                        if (c.count != 1 || !c.moveToFirst()) null
+                        else c.getString(0) to c.getString(1).orEmpty()
+                    }
+                    val number = chosen?.first?.replace(Regex("[ ()-]"), "").orEmpty()
+                    require(number.matches(Regex("\\+?[0-9]{3,20}")))
+                    runOnUiThread {
+                        if (serial != selectionSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) return@runOnUiThread
+                        presentSensitive(AlertDialog.Builder(this).setTitle("Review phone number")
+                            .setMessage("${chosen?.second.orEmpty()}\n$number\n\nOpen the dialer? You decide whether to place the call.")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Open dialer") { _, _ ->
+                                if (unlocked && resumed && versionApproved)
+                                    phoneHandoff(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)), "Review the number in your dialer.")
+                            }.create())
+                    }
+                } else {
+                    val mime = contentResolver.getType(uri).orEmpty()
+                    require(mime.startsWith("text/"))
+                    val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(4096)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            require(out.size() + n <= 65536)
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    } ?: throw IllegalArgumentException("No document")
+                    val doc = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+                    require(!doc.contains('\u0000'))
+                    val count = doc.split(Regex("\\s+")).count { it.isNotBlank() }
+                    val preview = doc.take(12000)
+                    runOnUiThread {
+                        if (serial != selectionSerial || !unlocked || !resumed || !versionApproved || isDestroyed || isFinishing) return@runOnUiThread
+                        actionStatus("Selected text opened locally. $count words, ${bytes.size} bytes.")
+                        presentSensitive(AlertDialog.Builder(this).setTitle("Document text")
+                            .setMessage("Local preview • $count words • ${bytes.size} bytes\n\n" + preview +
+                                if (doc.length > preview.length) "\n\n[Preview limited to 12,000 characters.]" else "")
+                            .setPositiveButton("Close", null).create())
+                    }
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    if (serial == selectionSerial && unlocked && resumed && versionApproved && !isDestroyed && !isFinishing)
+                        actionStatus(if (code == 906) "The selected contact number couldn't be read."
+                        else "Choose a UTF-8 plain-text file of at most 64 KB. Other file types are not supported.")
+                }
+            }
+        }.start()
+    }
+
+    private fun showTextDraft(initialNumber: String, initialMessage: String) {
+        val box = vertical().apply { setPadding(dp(18), dp(5), dp(18), dp(8)) }
+        val number = ProtectedEditText(this).apply {
+            hint = "Recipient phone number"
+            inputType = InputType.TYPE_CLASS_PHONE
+            filters = arrayOf(InputFilter.LengthFilter(25))
+            setText(initialNumber)
+            protectPrivateInput(this)
+        }
+        val message = ProtectedEditText(this).apply {
+            hint = "Message"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 4
+            filters = arrayOf(InputFilter.LengthFilter(4000))
+            setText(initialMessage)
+            protectPrivateInput(this)
+        }
+        box.addView(number, LinearLayout.LayoutParams(-1, -2))
+        box.addView(message, LinearLayout.LayoutParams(-1, -2))
+        presentSensitive(AlertDialog.Builder(this).setTitle("Text message draft")
+            .setMessage("Nothing is sent by FELRIA. Review the recipient and text again in your messaging app.")
+            .setView(box).setNegativeButton("Cancel") { _, _ -> number.text.clear(); message.text.clear() }
+            .setPositiveButton("Open draft") { _, _ ->
+                val to = number.text.toString().trim().replace(Regex("[ ()-]"), "")
+                val body = message.text.toString()
+                number.text.clear(); message.text.clear()
+                if (!unlocked || !resumed || !versionApproved) return@setPositiveButton
+                if (!to.matches(Regex("\\+?[0-9]{3,20}"))) { actionStatus("Enter a valid phone number."); return@setPositiveButton }
+                phoneHandoff(CommandEngine.sms(to, body), "Review and send from your messaging app.")
+            }.create())
+    }
+
     private fun showActionCore() {
         if (!unlocked || !resumed || !versionApproved) return
         val commands = arrayOf("Open Spotify", "Open Gmail", "Play music", "Pause music",
@@ -1169,8 +1435,8 @@ class MainActivity : Activity() {
         catch (_: RuntimeException) { actionStatus("This action is unavailable on this device.") }
     }
 
-    private fun runPhoneAction(command: String, raw: String): Boolean {
-        val action = PhoneActionCore.parse(command, raw) ?: return false
+    private fun runPhoneAction(command: String, raw: String, parsed: PhoneActionCore.Action? = null): Boolean {
+        val action = parsed ?: PhoneActionCore.parse(command, raw) ?: return false
         if (!unlocked || !resumed || !versionApproved) return true
         when (action) {
             PhoneActionCore.Action.Menu -> { actionStatus("Choose a phone action."); showActionCore() }
@@ -1544,6 +1810,16 @@ class MainActivity : Activity() {
     @Deprecated("Used for the Android Internet settings panel only.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 906 || requestCode == 907) {
+            val expected = selectionRequest == requestCode
+            selectionRequest = 0
+            val uri = data?.data
+            if (expected && resultCode == RESULT_OK && uri != null && uri.scheme == "content") {
+                pendingSelection = Triple(requestCode, uri, SystemClock.elapsedRealtime())
+                if (resumed) window.decorView.post { resumeSelectedItem() }
+            }
+            return
+        }
         if (requestCode == 904 && resumed && unlocked && versionApproved) resumePendingResearch()
         if (requestCode == 905) {
             val model = importChoice
