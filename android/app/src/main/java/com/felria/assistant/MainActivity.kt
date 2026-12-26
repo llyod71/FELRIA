@@ -93,6 +93,10 @@ class MainActivity : Activity() {
     private val lilac = Color.rgb(191, 210, 153)
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var ttsInitialized = false
+    private var ttsWatchdog: Runnable? = null
+    private val localDialogue = ConversationCore()
+    private val taskLedger by lazy { TaskLedger(this) }
     private var localVoice: MediaPlayer? = null
     private val neuralVoice by lazy { NeuralVoiceEngine(applicationContext) }
     private var neuralPending = false
@@ -214,6 +218,7 @@ class MainActivity : Activity() {
             if (status == TextToSpeech.SUCCESS) {
                 val engine = tts
                 if (engine != null) {
+                    ttsInitialized = true
                     val locale = Locale.getDefault()
                     val localVoices = engine.voices.orEmpty().filter { !it.isNetworkConnectionRequired }
                     val chosen = voicePrefs.getString("voice", null)
@@ -230,18 +235,22 @@ class MainActivity : Activity() {
                         override fun onStart(utteranceId: String?) {
                             runOnUiThread {
                                 if (utteranceId != null && activeTtsId == utteranceId && unlocked && resumed)
-                                    showHologramSpeech("public", null)
+                                    showHologramSpeech("offline", null)
                             }
                         }
-                        override fun onDone(utteranceId: String?) = finish(utteranceId)
+                        override fun onDone(utteranceId: String?) = finish(utteranceId, false)
                         @Deprecated("Android legacy callback")
-                        override fun onError(utteranceId: String?) = finish(utteranceId)
-                        private fun finish(id: String?) {
+                        override fun onError(utteranceId: String?) = finish(utteranceId, true)
+                        override fun onError(utteranceId: String?, errorCode: Int) = finish(utteranceId, true)
+                        private fun finish(id: String?, failed: Boolean) {
                             runOnUiThread {
                                 if (id != null && activeTtsId == id) {
                                     activeTtsId = null
+                                    ttsWatchdog?.let { window.decorView.removeCallbacks(it) }
+                                    ttsWatchdog = null
                                     focus.release()
                                     clearHologramSpeech()
+                                    if (failed) hologramStatus.text = "VOICE FAILED • OPEN VOICE STUDIO"
                                 }
                             }
                         }
@@ -344,6 +353,7 @@ class MainActivity : Activity() {
     }
 
     private fun lockInterface() {
+        localDialogue.reset()
         endVoiceSession(false)
         cancelIntelligence()
         cancelWakeSession()
@@ -623,6 +633,8 @@ class MainActivity : Activity() {
         neural.addView(neuralInfo)
         neural.addView(leftLabel("Local neural speech • Choose a voice and pace", 12f, muted),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+        neural.addView(secondaryButton("Fix / test live speech") { showVoiceHealth() },
+            LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
         neural.addView(secondaryButton("Choose voice & pace") { showVoiceStudio() },
             LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
         neural.addView(secondaryButton("Speak new text") { if (neuralVoice.ready()) showNeuralVoiceTest() else showNeuralVoiceSetup() }, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
@@ -684,6 +696,8 @@ class MainActivity : Activity() {
         listOf(
             dashboardTile("✦", "Capabilities", "Explore supported features") { showCapabilitiesGuide() },
             dashboardTile("⌘", "Command Center", "Phone tools, routines and actions") { showCommandCenter() },
+            dashboardTile("▤", "Task desk", "Plan, review and report on your tasks") { showTaskDesk() },
+            dashboardTile("◖", "Voice health", "Test live speech and repair silence") { showVoiceHealth() },
             dashboardTile("⌘", "Action Core", "Apps, media, alarms, calendar & mail") { showActionCore() },
             dashboardTile("◉", "System assistant", "Default assistant setup") { showSystemAssistantSettings() },
             dashboardTile("✦", "Intelligence Core", "Research and reasoning") { showIntelligence() },
@@ -910,6 +924,7 @@ class MainActivity : Activity() {
 
     private fun clearConversation() {
         if (!unlocked || !resumed) return
+        localDialogue.reset()
         cancelIntelligence()
         cancelResearch()
         cancelWaitingResearch(false)
@@ -1075,7 +1090,12 @@ class MainActivity : Activity() {
         val original = AutomaticRouter.command(ConversationLanguage.canonical(raw))
         val command = ConversationLanguage.resolve(original)
         val l = replyLanguage
+        if (handleTaskCommand(command, raw)) return
         if (runExpandedCommand(command, raw)) return
+        localDialogue.respond(command, raw, l)?.let {
+            reply(it.text, publicSpeech = it.publicSpeech)
+            return
+        }
         when {
             voiceTurn == VoiceTurn.THINKING && command in listOf("repeat that", "repeat your last answer", "say that again") ->
                 reply(voiceContext.lastOrNull()?.second ?: "There is no earlier reply in this voice session.")
@@ -1144,6 +1164,85 @@ class MainActivity : Activity() {
             }
             else -> if (!runPhoneAction(command, raw)) routeQuestion(raw, original, l)
         }
+    }
+
+    private fun handleTaskCommand(command: String, raw: String): Boolean {
+        if (command in listOf("task desk", "my tasks", "show tasks", "task report", "daily report", "give me a task report")) {
+            showTaskDesk()
+            return true
+        }
+        if (command.startsWith("add task ") || command.startsWith("plan task ")) {
+            val title = raw.replace(Regex("^(?:hey\\s+felria[,:! .]*|felria[,:! .]*)?(?:please\\s+)?(?:add|plan)\\s+task\\s+", RegexOption.IGNORE_CASE), "").trim()
+            if (title == raw.trim()) { reply("Say add task followed by a short title.", publicSpeech = true); return true }
+            try {
+                taskLedger.add(title)
+                transcript.text = "Private task saved"
+                reply("Task added to your desk. I won't execute external actions automatically.", publicSpeech = true)
+            } catch (_: Exception) { reply("I could not save that task. Check the title length and task desk.", publicSpeech = true) }
+            return true
+        }
+        val update = Regex("^(complete task|review task|reopen task) ([0-9]{1,5})$").matchEntire(command)
+        if (update != null) {
+            val id = update.groupValues[2].toInt()
+            val status = when (update.groupValues[1]) { "complete task" -> "Done"; "review task" -> "Needs review"; else -> "Planned" }
+            try {
+                reply(if (taskLedger.update(id, status)) "Task updated." else "I couldn't find that task number.", publicSpeech = true)
+            } catch (_: Exception) { reply("Task desk unavailable.", publicSpeech = true) }
+            return true
+        }
+        return false
+    }
+
+    private fun showTaskDesk() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val tasks = try { taskLedger.read() } catch (_: Exception) {
+            reply("Your encrypted task desk could not be opened. I won't overwrite it.", publicSpeech = true); return
+        }
+        val planned = tasks.count { it.status == "Planned" }
+        val review = tasks.count { it.status == "Needs review" }
+        val done = tasks.count { it.status == "Done" }
+        val report = "$planned planned, $review need review, $done completed."
+        reply("Here is your task report, Master. $report", publicSpeech = true)
+        addAnswerCard("Task desk", report + " Task status is owner-managed and saved locally. No external action runs from a task automatically.",
+            actionTitle = "Add task") { addTaskDialog() }
+        tasks.reversed().forEach { task ->
+            addAnswerCard("#" + task.id + " • " + task.title, task.status,
+                actionTitle = "Manage") { manageTask(task) }
+        }
+    }
+
+    private fun addTaskDialog() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val input = ProtectedEditText(this).apply {
+            hint = "Task title"; setSingleLine(true); filters = arrayOf(InputFilter.LengthFilter(180)); protectPrivateInput(this)
+        }
+        presentSensitive(AlertDialog.Builder(this).setTitle("Add private task").setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val title = input.text.toString().trim()
+                input.text.clear()
+                if (unlocked && resumed && versionApproved) {
+                    try { taskLedger.add(title); showTaskDesk() }
+                    catch (_: Exception) { reply("Task could not be saved.", publicSpeech = true) }
+                }
+            }.setNegativeButton("Cancel") { _, _ -> input.text.clear() }.create())
+    }
+
+    private fun manageTask(task: TaskLedger.Task) {
+        if (!unlocked || !resumed || !versionApproved) return
+        presentSensitive(AlertDialog.Builder(this).setTitle("Task #" + task.id)
+            .setItems(arrayOf("Mark planned", "Flag for decision", "Mark completed", "Delete task")) { _, i ->
+                if (!unlocked || !resumed || !versionApproved) return@setItems
+                try {
+                    if (i == 3) presentSensitive(AlertDialog.Builder(this).setTitle("Delete this task?")
+                        .setPositiveButton("Delete") { _, _ ->
+                            if (unlocked && resumed && versionApproved) {
+                                try { taskLedger.remove(task.id); showTaskDesk() }
+                                catch (_: Exception) { reply("Task could not be removed.", publicSpeech = true) }
+                            }
+                        }.setNegativeButton("Cancel", null).create())
+                    else { taskLedger.update(task.id, listOf("Planned", "Needs review", "Done")[i]); showTaskDesk() }
+                } catch (_: Exception) { reply("Task could not be updated.", publicSpeech = true) }
+            }.setNegativeButton("Close", null).create())
     }
 
     private fun showCommandCenter() {
@@ -1584,9 +1683,9 @@ class MainActivity : Activity() {
             AutomaticRouter.Route.DEVICE ->
                 reply("Master, I don't support that phone action yet. I won't pass a device command to an external service.")
             AutomaticRouter.Route.PRIVATE ->
-                reply("I'm here, Master. That stays on your phone. I can handle supported local commands and memories; I don't have a complete private reasoning model yet.")
+                localDialogue.clarify(language, true).let { reply(it.text, publicSpeech = it.publicSpeech) }
             AutomaticRouter.Route.UNKNOWN ->
-                reply("I'm not sure what you mean, Master. Ask me a public question or try a supported phone command.")
+                localDialogue.clarify(language, false).let { reply(it.text, publicSpeech = it.publicSpeech) }
         }
     }
 
@@ -2611,7 +2710,50 @@ class MainActivity : Activity() {
         NaturalVoiceProfile.fromId(voicePrefs.getInt("neural_profile_v1", NaturalVoiceProfile.HEART.speakerId))
 
     private fun currentVoicePace(): VoicePace = VoicePace.fromKey(voicePrefs.getString("neural_pace_v1", null))
-    private fun systemVoiceAllowed(): Boolean = voicePrefs.getBoolean("allow_public_system_voice", false)
+    private fun systemVoiceAllowed(): Boolean = voicePrefs.getBoolean("allow_public_system_voice", true)
+    private fun privateSystemVoiceAllowed(): Boolean = voicePrefs.getBoolean("allow_private_offline_voice_v1", false)
+
+    private fun showVoiceHealth() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val installed = NeuralVoiceModel.installed(this)
+        val voices = runCatching { tts?.voices.orEmpty().count { !it.isNetworkConnectionRequired } }.getOrDefault(0)
+        val volume = getSystemService(AudioManager::class.java).getStreamVolume(AudioManager.STREAM_MUSIC)
+        val message = "Voice replies: " + (if (voiceRepliesEnabled()) "ON" else "OFF") +
+            "\nNeural model: " + (if (installed) "installed (English)" else "not installed") +
+            "\nOffline Android voices: $voices" +
+            "\nMedia volume: $volume" +
+            "\nPrivate Android fallback: " + (if (privateSystemVoiceAllowed()) "ON" else "OFF") +
+            "\n\nAn installed model is not proof of successful playback. Test a new sentence. Android offline fallback uses a selected non-network voice; its separate speech engine receives the reply text."
+        present(AlertDialog.Builder(this).setTitle(message)
+            .setItems(arrayOf("Test a new reply", "Enable voice replies", "Manage neural voice", 
+                "Choose installed offline voice", if (privateSystemVoiceAllowed()) "Disable private offline fallback" else "Allow private offline fallback",
+                "Open Android speech settings")) { _, i ->
+                if (!unlocked || !resumed || !versionApproved) return@setItems
+                when (i) {
+                    0 -> {
+                        voicePrefs.edit().putBoolean("replies_enabled", true).apply()
+                        reply("Hello, Master! This is a new voice test. If you can hear me, we're ready to talk.", publicSpeech = true)
+                        refreshDashboard()
+                    }
+                    1 -> { voicePrefs.edit().putBoolean("replies_enabled", true).apply(); refreshDashboard(); showVoiceHealth() }
+                    2 -> showNeuralVoiceSetup()
+                    3 -> showVoiceOptions()
+                    4 -> if (privateSystemVoiceAllowed()) {
+                        voicePrefs.edit().putBoolean("allow_private_offline_voice_v1", false).apply()
+                        showVoiceHealth()
+                    } else presentSensitive(AlertDialog.Builder(this).setTitle("Allow offline system speech?")
+                        .setMessage("Only a voice reporting no network requirement will be selected. The separate installed Android speech engine will still receive reply text; FELRIA cannot verify its data handling. Keep this OFF for in-app neural speech only.")
+                        .setPositiveButton("Allow") { _, _ -> 
+                            if (unlocked && resumed && versionApproved) {
+                                voicePrefs.edit().putBoolean("allow_private_offline_voice_v1", true).apply()
+                                showVoiceHealth()
+                            }
+                        }.setNegativeButton("Cancel", null).create())
+                    5 -> try { startActivity(Intent("com.android.settings.TTS_SETTINGS")) }
+                         catch (_: Exception) { reply("Search Text-to-speech output in Android Settings.", publicSpeech = true) }
+                }
+            }.setNegativeButton("Close", null).create())
+    }
 
     private fun showVoiceStudio() {
         if (!unlocked || !resumed || !versionApproved) return
@@ -3722,6 +3864,8 @@ class MainActivity : Activity() {
     }
 
     private fun stopSpeechPlayback() {
+        ttsWatchdog?.let { window.decorView.removeCallbacks(it) }
+        ttsWatchdog = null
         focus.release()
         neuralVoice.cancel()
         neuralSerial++
@@ -3919,6 +4063,7 @@ class MainActivity : Activity() {
 
     private fun reply(message: String, publicSpeech: Boolean = false) {
         if (!unlocked || !resumed) return
+        localDialogue.record(message, publicSpeech)
         if (WakeStandby.active()) WakeStandby.stop(this)
         if (voiceTurn == VoiceTurn.THINKING || voiceTurn == VoiceTurn.SPEAKING) {
             replyReached = true
@@ -3958,26 +4103,47 @@ class MainActivity : Activity() {
         if (!unlocked || !resumed || !versionApproved || !voiceRepliesEnabled()) return
         val clip = bundledReply(message)
         if (clip != null && speakBundled(clip)) return
-        if (!publicSpeech || !systemVoiceAllowed()) {
-            if (::hologramStatus.isInitialized) hologramStatus.text = "TEXT REPLY • LOCAL VOICE UNAVAILABLE"
+        if ((publicSpeech && !systemVoiceAllowed()) || (!publicSpeech && !privateSystemVoiceAllowed())) {
+            if (::hologramStatus.isInitialized) hologramStatus.text = "TEXT ONLY • OPEN VOICE HEALTH"
+            if (::resultDetails.isInitialized && resultDetails.childCount == 0)
+                addAnswerCard("Voice unavailable", "Set up neural speech or choose an offline fallback.", actionTitle = "Voice health") { showVoiceHealth() }
             return
         }
         val engine = tts ?: run { hologramStatus.text = "OFFLINE VOICE UNAVAILABLE"; return }
+        if (!ttsInitialized) {
+            hologramStatus.text = "SPEECH ENGINE NOT READY • RETRY TEST"
+            return
+        }
         try {
             val language = TalkLanguage.detect(message)
             val preferred = voicePrefs.getString("voice", null)
-            val supported = engine.voices.orEmpty().filter { !it.isNetworkConnectionRequired && it.locale.language == language.code }
+            val supported = engine.voices.orEmpty().filter {
+                !it.isNetworkConnectionRequired && it.locale.language == language.code &&
+                    !it.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+            }
             val voice = supported.firstOrNull { it.name == preferred } ?: supported.maxByOrNull { it.quality }
-            if (voice != null && engine.setVoice(voice) == TextToSpeech.SUCCESS) {
+            if (voice != null && engine.setVoice(voice) == TextToSpeech.SUCCESS && engine.voice?.isNetworkConnectionRequired == false) {
                 ttsReady = true
                 val id = "felria-reply-${++ttsSequence}"
                 if (!focus.acquire()) { hologramStatus.text = "AUDIO BUSY • TEXT SHOWN"; return }
                 activeTtsId = id
-                if (engine.speak(message, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
+                val max = TextToSpeech.getMaxSpeechInputLength().coerceAtLeast(100)
+                val spoken = message.take(max)
+                if (engine.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
                     activeTtsId = null
                     focus.release()
                     clearHologramSpeech()
                     hologramStatus.text = "OFFLINE VOICE UNAVAILABLE"
+                } else {
+                    hologramStatus.text = "PREPARING OFFLINE SPEECH"
+                    val timeout = Runnable {
+                        if (activeTtsId == id) {
+                            stopSpeechPlayback()
+                            if (::hologramStatus.isInitialized) hologramStatus.text = "VOICE TIMED OUT • OPEN VOICE HEALTH"
+                        }
+                    }
+                    ttsWatchdog = timeout
+                    window.decorView.postDelayed(timeout, (spoken.length * 125L + 12000L).coerceIn(15000L, 110000L))
                 }
             } else {
                 engine.stop()
