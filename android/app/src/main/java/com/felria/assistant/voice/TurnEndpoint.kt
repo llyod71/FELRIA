@@ -18,9 +18,10 @@ internal class TurnEndpoint(private val mode: PauseMode, private val started: Lo
     private var hasWords = false
     private var lastPartial = ""
     private var finalizedAt = started
+    private var incompletePhrase = false
 
     /** Caller supplies monotonic time and Vosk transcript evidence. */
-    fun observe(now: Long, rms: Float, partial: String, finalized: Boolean): Boolean {
+    fun observe(now: Long, rms: Float, partial: String, finalized: Boolean, combined: String = partial): Boolean {
         val level = rms.coerceIn(0f, 1f)
         val gate = max(.009f, floor * 2.7f)
         // Adapt to quiet background, not the user's louder speech.
@@ -35,8 +36,16 @@ internal class TurnEndpoint(private val mode: PauseMode, private val started: Lo
         // Audio alone cannot start a recognized turn; noisy environments have a hard limit.
         if (hasWords && level > gate) lastVoice = now
         lastPartial = partial
+        if (combined.isNotBlank()) incompletePhrase = unfinished(combined)
         if (!hasWords) return now - started >= 8500L
-        return now - max(lastVoice, finalizedAt) >= mode.quietMs || now - started >= mode.limitMs
+        val quiet = mode.quietMs + if (incompletePhrase) 850L else 0L
+        return now - max(lastVoice, finalizedAt) >= quiet || now - started >= mode.limitMs
+    }
+
+    private fun unfinished(words: String): Boolean {
+        val tail = words.trim().lowercase().trimEnd(',', '.', '!', '?').substringAfterLast(' ')
+        return tail in setOf("and", "but", "because", "then", "if", "or", "the", "a", "to",
+            "और", "लेकिन", "क्योंकि", "अगर", "এবং", "কিন্তু", "কারণ", "যদি")
     }
 
     fun energy(rms: Float): Float = ((rms - floor).coerceAtLeast(0f) * 6f).coerceIn(0f, 1f)

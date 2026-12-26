@@ -110,7 +110,7 @@ internal class LocalSpeechStream(
                                 val combined = transcript.preview(partial)
                                 if (combined != preview) { preview = combined; onPartial(combined) }
                                 onLevel(endpoint.energy(rms))
-                                if (endpoint.observe(now, rms, partial, finalized) || transcript.fullLimit()) break
+                                if (endpoint.observe(now, rms, partial, finalized, combined) || transcript.fullLimit()) break
                             }
                             if (grammar == null && !cancelled.get() && allowed && keepRunning()) {
                                 transcript.add(JSONObject(r.finalResult).optString("text"))
