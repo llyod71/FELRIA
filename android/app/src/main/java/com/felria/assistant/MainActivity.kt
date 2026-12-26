@@ -96,6 +96,11 @@ class MainActivity : Activity() {
     private var ttsInitialized = false
     private var ttsWatchdog: Runnable? = null
     private val localDialogue = ConversationCore()
+    private val brainHistory = ArrayDeque<Pair<String, String>>()
+    private var localBrainPending = false
+    private var localBrainImport: Uri? = null
+    private var localBrainImportRequested = false
+    private val brainPrefs by lazy { getSharedPreferences("local_brain_settings_v1", MODE_PRIVATE) }
     private val taskLedger by lazy { TaskLedger(this) }
     private var localVoice: MediaPlayer? = null
     private val neuralVoice by lazy { NeuralVoiceEngine(applicationContext) }
@@ -316,10 +321,13 @@ class MainActivity : Activity() {
             window.decorView.post { resumeManualImport() }
         }
         if (pendingSelection != null) window.decorView.post { resumeSelectedItem() }
+        if (localBrainImport != null) window.decorView.post { resumeBrainImport() }
         if (unlocked && versionApproved) window.decorView.post { resumePendingResearch(); resumeMicAfterPermission() }
     }
 
     override fun onPause() {
+        cancelLocalBrain()
+        brainHistory.clear()
         selectionSerial++
         resumed = false
         window.decorView.removeCallbacks(voiceTicker)
@@ -353,6 +361,8 @@ class MainActivity : Activity() {
     }
 
     private fun lockInterface() {
+        cancelLocalBrain()
+        brainHistory.clear()
         localDialogue.reset()
         endVoiceSession(false)
         cancelIntelligence()
@@ -623,6 +633,8 @@ class MainActivity : Activity() {
         val intelligence = glassPanel()
         addSectionHeading(intelligence, "Intelligence Core", "Manage ›") { showIntelligence() }
         intelligence.addView(leftLabel("Automatic routing", 14f, Color.WHITE, true))
+        intelligence.addView(secondaryButton("Local brain • Manage") { showLocalBrain() },
+            LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
         intelligence.addView(leftLabel("Ask or give a command below. FELRIA chooses the suitable local action or public information source.", 12f, muted),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
         homePanel.addView(intelligence, panelParams())
@@ -700,6 +712,7 @@ class MainActivity : Activity() {
             dashboardTile("◖", "Voice health", "Test live speech and repair silence") { showVoiceHealth() },
             dashboardTile("⌘", "Action Core", "Apps, media, alarms, calendar & mail") { showActionCore() },
             dashboardTile("◉", "System assistant", "Default assistant setup") { showSystemAssistantSettings() },
+            dashboardTile("✦", "Local brain", "On-device generated responses") { showLocalBrain() },
             dashboardTile("✦", "Intelligence Core", "Research and reasoning") { showIntelligence() },
             dashboardTile("⌕", "Online research", "Search public sources") { openSearchPage() },
             dashboardTile("◖", "Voice studio", "Natural neural voices & pace") { showVoiceStudio() },
@@ -740,6 +753,7 @@ class MainActivity : Activity() {
             dashboardTile("◉", "System assistant", "Default assistant setup") { showSystemAssistantSettings() },
             dashboardTile("◖", "Voice studio", "Neural voice, pace & live test") { showVoiceStudio() },
             dashboardTile("◖", "Android fallback voice", "Choose an installed offline voice") { showVoiceOptions() },
+            dashboardTile("✦", "Local brain", "Download, test and manage private AI") { showLocalBrain() },
             dashboardTile("✦", "Intelligence connection", "Manage external reasoning access") { showIntelligence() },
             dashboardTile("⌕", "Search provider", "Public references or optional Brave Search") { showWebSearchProvider() },
             dashboardTile("✦", "Learning center", "Manage public knowledge collection") { showLearningCenter() },
@@ -924,6 +938,8 @@ class MainActivity : Activity() {
 
     private fun clearConversation() {
         if (!unlocked || !resumed) return
+        cancelLocalBrain()
+        brainHistory.clear()
         localDialogue.reset()
         cancelIntelligence()
         cancelResearch()
@@ -1075,6 +1091,8 @@ class MainActivity : Activity() {
 
     private fun execute(raw: String) {
         if (!unlocked || !resumed || !versionApproved) return
+        cancelLocalBrain()
+        stopSpeechPlayback()
         if (voiceTurn == VoiceTurn.LISTENING || voiceTurn == VoiceTurn.REVIEW || voiceTurn == VoiceTurn.WAITING) endVoiceSession(true)
         showReplyPage()
         transcript.text = raw
@@ -1090,9 +1108,26 @@ class MainActivity : Activity() {
         val original = AutomaticRouter.command(ConversationLanguage.canonical(raw))
         val command = ConversationLanguage.resolve(original)
         val l = replyLanguage
+        if (command in listOf("local brain", "local intelligence", "offline ai", "manage local model")) {
+            showLocalBrain(); return
+        }
+        if (command in listOf("stop thinking", "cancel answer")) {
+            reply("Answer canceled.", publicSpeech = true); return
+        }
+        if (command.startsWith("ask offline ") || command.startsWith("ask locally ")) {
+            val question = raw.replace(Regex("^\\s*(?:(?:hey\\s+)?felria[ ,!:.-]*)?ask\\s+(offline|locally)\\s+", RegexOption.IGNORE_CASE), "").trim()
+            if (question.isBlank()) reply("What would you like to ask?", publicSpeech = true)
+            else if (!tryLocalAnswer(question, l)) offerLocalBrain("Install and enable the local brain to answer this on your phone.")
+            return
+        }
         if (handleTaskCommand(command, raw)) return
         if (runExpandedCommand(command, raw)) return
         localDialogue.respond(command, raw, l)?.let {
+            // Repeating/identity and opening dialogues remain accurate and quick.
+            val fixed = command in listOf("repeat that", "repeat your last answer", "say that again", "repeat",
+                "who are you", "what are you", "what is your name", "are you human", "how old are you",
+                "hello", "hi", "hey", "good morning", "good evening", "good afternoon")
+            if (!fixed && tryLocalAnswer(raw, l)) return
             reply(it.text, publicSpeech = it.publicSpeech)
             return
         }
@@ -1679,13 +1714,21 @@ class MainActivity : Activity() {
                     if (PublicQueryGuard.allowed(topic)) addWebSearchChoice(ResearchRequest(ResearchKind.WEB, topic, language))
                 }
             }
-            AutomaticRouter.Route.REASONING -> reviewAutomaticQuestion(raw, language)
+            AutomaticRouter.Route.REASONING -> {
+                if (onlineMode || !tryLocalAnswer(raw, language)) {
+                    if (!onlineMode && intelligenceConfig.load() == null)
+                        offerLocalBrain("I can answer this with a local language model after setup, or you can connect reviewed online reasoning.")
+                    else reviewAutomaticQuestion(raw, language)
+                }
+            }
             AutomaticRouter.Route.DEVICE ->
                 reply("Master, I don't support that phone action yet. I won't pass a device command to an external service.")
-            AutomaticRouter.Route.PRIVATE ->
-                localDialogue.clarify(language, true).let { reply(it.text, publicSpeech = it.publicSpeech) }
-            AutomaticRouter.Route.UNKNOWN ->
-                localDialogue.clarify(language, false).let { reply(it.text, publicSpeech = it.publicSpeech) }
+            AutomaticRouter.Route.PRIVATE -> {
+                if (!tryLocalAnswer(raw, language)) offerLocalBrain(localDialogue.clarify(language, true).text)
+            }
+            AutomaticRouter.Route.UNKNOWN -> {
+                if (!tryLocalAnswer(raw, language)) offerLocalBrain(localDialogue.clarify(language, false).text)
+            }
         }
     }
 
@@ -1909,6 +1952,16 @@ class MainActivity : Activity() {
     @Deprecated("Used for the Android Internet settings panel only.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 909) {
+            val expected = localBrainImportRequested
+            localBrainImportRequested = false
+            val uri = data?.data
+            if (expected && resultCode == RESULT_OK && uri?.scheme == "content") {
+                localBrainImport = uri
+                if (resumed) window.decorView.post { resumeBrainImport() }
+            }
+            return
+        }
         if (requestCode == 906 || requestCode == 907) {
             val expected = selectionRequest == requestCode
             selectionRequest = 0
@@ -2183,9 +2236,191 @@ class MainActivity : Activity() {
         addWebSearchChoice(request)
     }
 
+    private fun localBrainEnabled() = brainPrefs.getBoolean("enabled", true) && LocalBrain.installed(this)
+    private fun cancelLocalBrain() {
+        if (localBrainPending) {
+            LocalBrain.cancel()
+            localBrainPending = false
+            clearHologramSpeech()
+        }
+    }
+
+    private fun offerLocalBrain(text: String) {
+        reply(text)
+        addAnswerCard("Local brain", "Generate new answers without sending chat to another service.", 
+            actionTitle = "Manage") { showLocalBrain() }
+    }
+
+    private fun tryLocalAnswer(question: String, language: TalkLanguage): Boolean {
+        if (!localBrainEnabled()) return false
+        if (LocalBrain.busy()) {
+            reply("The previous local operation is still finishing. Please try again in a moment.", publicSpeech = true)
+            return true
+        }
+        if (question.length > 900) {
+            reply("Please keep the local question under 900 characters for this compact model.", publicSpeech = true)
+            return true
+        }
+        stopSpeechPlayback()
+        if (WakeStandby.active()) WakeStandby.stop(this)
+        // Release neural TTS model before loading the text model on memory-constrained phones.
+        neuralVoice.unload()
+        val lang = when (language) { TalkLanguage.HI -> "Hindi"; TalkLanguage.BN -> "Bengali"; else -> "English" }
+        val system = "You are FELRIA, a friendly female AI assistant, not a human. Address the owner as Master or Llyod. Reply in $lang unless asked otherwise. Be concise, honest and practical. If uncertain, say so. You cannot access the internet or control the device from this dialogue. Never claim an action occurred. Do not give dangerous or illegal instructions, private credentials, or unsafe medical advice. Ask for clarification when needed."
+        val personal = Regex("\\b(password|passcode|otp|api key|secret key|pin number)\\b", RegexOption.IGNORE_CASE)
+        val previous = if (personal.containsMatchIn(question)) "" else brainHistory.takeLast(2)
+            .joinToString("\n") { (q, a) -> "Owner: " + q.take(180) + "\nFELRIA: " + a.take(220) }.takeLast(600)
+        val prompt = (if (previous.isBlank()) "" else "Recent conversation (context only):\n$previous\n\n") +
+            "Owner's new message: " + question.trim().take(900)
+        localBrainPending = true
+        response.text = "Thinking locally… The compact model may take a moment."
+        if (::voiceCore.isInitialized) voiceCore.preparing()
+        if (::hologramStatus.isInitialized) hologramStatus.text = "LOCAL THINKING"
+        if (::headerVoiceState.isInitialized) headerVoiceState.text = "● Local AI"
+        if (::hearButton.isInitialized) hearButton.text = "Stop answer"
+        val started = LocalBrain.generate(this, system, prompt) { result ->
+            if (!unlocked || !resumed || !versionApproved || !localBrainPending) return@generate
+            localBrainPending = false
+            clearHologramSpeech()
+            result.fold(onSuccess = { answer ->
+                if (!personal.containsMatchIn(question) && !personal.containsMatchIn(answer)) {
+                    if (brainHistory.size >= 2) brainHistory.removeFirst()
+                    brainHistory.addLast(question.take(220) to answer.take(350))
+                }
+                reply(answer) // Model output is text/speech only, never re-routed as a command.
+                if (::conversationHeading.isInitialized) conversationHeading.text = "Local AI • generated answer"
+            }, onFailure = {
+                reply("Master, I couldn't finish that local answer. Free up memory, close other apps, or try a shorter question. I did not send it online.", publicSpeech = true)
+                addAnswerCard("Local brain", "The model may be unsupported, low on RAM or unavailable. Try a short test.", actionTitle = "Manage") { showLocalBrain() }
+            })
+        }
+        if (!started) {
+            localBrainPending = false
+            clearHologramSpeech()
+            reply("Local brain is busy. Try again shortly.", publicSpeech = true)
+        }
+        return true
+    }
+
+    private fun showLocalBrain() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val installed = LocalBrain.installed(this)
+        val supported = LocalBrain.supported()
+        val info = getSystemService(android.app.ActivityManager::class.java)
+        val memory = android.app.ActivityManager.MemoryInfo().also { info.getMemoryInfo(it) }
+        val ram = (memory.availMem / 1048576L).toString()
+        val panel = vertical().apply {
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            addView(leftLabel(if (!supported) "This CPU ABI is unsupported" else if (installed) "Verified model installed" else "One-time download required", 19f, Color.WHITE, true))
+            addView(leftLabel("Compact Q4 • 0.5B parameters • 491 MB • CPU\nAvailable RAM now: $ram MB", 13f, muted),
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            addView(leftLabel("Private conversation and general reasoning run on your phone. New/current facts still use reviewed public research. Answers can be wrong. Per-response generation is limited to 144 tokens.", 13f, muted),
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            fun row(text: String, action: () -> Unit) {
+                addView(secondaryButton(text) { activeDialog?.dismiss(); action() },
+                    LinearLayout.LayoutParams(-1, dp(45)).apply { topMargin = dp(6) })
+            }
+            if (!installed && supported) {
+                row("Download verified model • 491 MB") { confirmBrainDownload() }
+                row("Import exact model file") { chooseBrainImport() }
+            }
+            if (installed) {
+                row(if (localBrainEnabled()) "Local replies: ON • tap to disable" else "Local replies: OFF • tap to enable") {
+                    brainPrefs.edit().putBoolean("enabled", !localBrainEnabled()).apply()
+                    brainHistory.clear(); showLocalBrain()
+                }
+                row("Test a new generated answer") {
+                    brainPrefs.edit().putBoolean("enabled", true).apply()
+                    execute("Ask offline Explain why the sky changes colour at sunset.")
+                }
+                row("Clear local conversation") { brainHistory.clear(); localDialogue.reset(); reply("Local conversation context cleared.", publicSpeech = true) }
+                row("Remove model") {
+                    presentSensitive(AlertDialog.Builder(this@MainActivity).setTitle("Remove verified local model?")
+                        .setMessage("Delete the 491 MB model. Your saved tasks and memories remain.")
+                        .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ ->
+                            if (unlocked && resumed && versionApproved) {
+                                brainHistory.clear()
+                                reply(if (LocalBrain.remove(this@MainActivity)) "Local model removed." else "Model is busy or could not be removed.", publicSpeech = true)
+                            }
+                        }.create())
+                }
+            }
+            row("Model & runtime credits") {
+                present(AlertDialog.Builder(this@MainActivity).setTitle("Local model details")
+                    .setMessage("Qwen2.5-0.5B-Instruct GGUF Q4_K_M (Apache 2.0), pinned publisher revision 872f8a9. llama.cpp CPU inference through llama-android 0.1.1 (MIT). The runtime does not need an API key. This is a pre-trained open-weight model, not FELRIA trained from scratch.")
+                    .setPositiveButton("Close", null).create())
+            }
+        }
+        val scroll = ScrollView(this).apply { addView(panel) }
+        present(AlertDialog.Builder(this).setTitle("FELRIA • Local brain").setView(scroll)
+            .setNegativeButton("Close", null).create())
+    }
+
+    private fun confirmBrainDownload() {
+        if (!unlocked || !resumed || !versionApproved) return
+        if (PrivacyPolicy.networkLocked(this)) { reply("Network lockdown is on. Import the exact model file instead, or enable reviewed networking."); return }
+        presentSensitive(AlertDialog.Builder(this).setTitle("Download private AI model?")
+            .setMessage("Download about 491 MB of published model weights. Keep FELRIA open during setup; Wi-Fi is recommended. Only the model file is requested, no chat or audio. The SHA-256 checksum is checked before installation.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Download") { _, _ -> startBrainInstall(null) }.create())
+    }
+
+    private fun chooseBrainImport() {
+        if (!unlocked || !resumed || !versionApproved) return
+        // Imported data is restricted to the exact pinned file; no arbitrary executable code.
+        showUpgradeKey {
+            if (unlocked && resumed && versionApproved) {
+                localBrainImportRequested = true
+                try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }, 909) } catch (_: Exception) { localBrainImportRequested = false; reply("Could not open the file picker.") }
+            }
+        }
+    }
+
+    private fun resumeBrainImport() {
+        if (!resumed || isDestroyed || isFinishing) return
+        val uri = localBrainImport ?: return
+        localBrainImport = null
+        val action = { if (unlocked && resumed && versionApproved) startBrainInstall(uri) }
+        if (unlocked && versionApproved) action() else requestOwnerAccess(action)
+    }
+
+    private fun startBrainInstall(uri: Uri?) {
+        if (!unlocked || !resumed || !versionApproved) return
+        if (LocalBrain.busy()) { reply("Local brain is busy. Try again shortly."); return }
+        endVoiceSession(true)
+        stopSpeechPlayback()
+        val progress = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progress = 0 }
+        val box = vertical().apply {
+            setPadding(dp(20), dp(10), dp(20), dp(10))
+            addView(leftLabel("Verifying exact model bytes before installation. Keep the app open.", 14f, muted))
+            addView(progress, LinearLayout.LayoutParams(-1, dp(24)).apply { topMargin = dp(8) })
+        }
+        localBrainPending = true
+        val dialog = AlertDialog.Builder(this).setTitle(if (uri == null) "Downloading local brain" else "Verifying local model")
+            .setView(box).setCancelable(false)
+            .setNegativeButton("Cancel") { _, _ -> cancelLocalBrain(); reply("Model setup canceled.", publicSpeech = true) }.create()
+        present(dialog)
+        val started = LocalBrain.install(this, uri, { p -> if (localBrainPending) progress.progress = p }) { result ->
+            if (!localBrainPending || !unlocked || !resumed || !versionApproved) return@install
+            localBrainPending = false
+            dialog.dismiss()
+            if (result.isSuccess) {
+                brainPrefs.edit().putBoolean("enabled", true).apply()
+                reply("Your local brain is installed. Try asking me a new question without internet.", publicSpeech = true)
+                addAnswerCard("Local brain", "Run a private generated-answer test.", actionTitle = "Test") { execute("Ask offline What are three ways to organize a study plan?") }
+            } else {
+                reply("Model installation failed. Check internet, free storage (at least 750 MB), or the selected file checksum. No unverified model was installed.", publicSpeech = true)
+                addAnswerCard("Local brain", "Retry the verified download or import.", actionTitle = "Manage") { showLocalBrain() }
+            }
+        }
+        if (!started) { localBrainPending = false; dialog.dismiss(); reply("Local brain is busy.") }
+    }
+
     private fun showIntelligence() {
         if (!unlocked || !resumed || !versionApproved) return
-        val items = arrayOf("Configure gateway", "Check gateway connection", "Disconnect gateway", "Learning center", "Connection and privacy guide")
+        val items = arrayOf("Configure gateway", "Check gateway connection", "Disconnect gateway", "Learning center", "Connection and privacy guide", "Local brain • On-device AI")
         present(AlertDialog.Builder(this)
             .setTitle("Intelligence Core")
             .setItems(items) { _, which ->
@@ -2204,6 +2439,7 @@ class MainActivity : Activity() {
                         }.create())
                     3 -> showLearningCenter()
                     4 -> showConnectionGuide()
+                    5 -> showLocalBrain()
                 }
             }
             .setNegativeButton("Close", null).create())
@@ -3198,6 +3434,7 @@ class MainActivity : Activity() {
 
     private fun beginVoiceConversation(continuous: Boolean) {
         if (!unlocked || !resumed || !versionApproved) return
+        cancelLocalBrain()
         endVoiceSession(true)
         stopSpeechPlayback()
         cancelWakeSession()
@@ -3305,7 +3542,7 @@ class MainActivity : Activity() {
         if (voiceTurn == VoiceTurn.THINKING && !replyReached) {
             // Keep review dialogs/network approval in charge; never capture over them.
             if (activeDialog != null || intelligenceClient != null || researchThread != null ||
-                PendingResearchQueue.peek() != null) return
+                localBrainPending || PendingResearchQueue.peek() != null) return
             // Commands that open another panel have no spoken reply; end rather than restart mic.
             if (followupAt == 0L) followupAt = SystemClock.elapsedRealtime() + 1500L
             if (SystemClock.elapsedRealtime() >= followupAt) endVoiceSession(false)
@@ -3344,6 +3581,7 @@ class MainActivity : Activity() {
         voiceTurn = VoiceTurn.IDLE
         if (wasActive && ::voiceCore.isInitialized) clearHologramSpeech()
         if (wasActive && stopOutput) {
+            cancelLocalBrain()
             activeDialog?.dismiss()
             cancelResearch()
             cancelIntelligence()
@@ -4043,6 +4281,12 @@ class MainActivity : Activity() {
     }
 
     private fun hearFelria() {
+        if (localBrainPending) {
+            cancelLocalBrain()
+            endVoiceSession(true)
+            if (unlocked && resumed) reply("Answer canceled.", publicSpeech = true)
+            return
+        }
         if (wakeListener != null) return
         if (WakeStandby.active()) WakeStandby.stop(this)
         if (voiceTurn != VoiceTurn.IDLE) { endVoiceSession(true); return }
@@ -4208,6 +4452,9 @@ class MainActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        cancelLocalBrain()
+        brainHistory.clear()
+        localBrainImport = null
         window.decorView.removeCallbacks(voiceTicker)
         endVoiceSession(false)
         pendingAssistantDestination = null
