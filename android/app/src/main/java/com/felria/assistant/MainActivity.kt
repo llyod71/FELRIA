@@ -764,6 +764,7 @@ class MainActivity : Activity() {
         listOf(
             dashboardTile("✦", "Capabilities", "Explore supported features") { showCapabilitiesGuide() },
             dashboardTile("⌘", "Command Center", "Phone tools, routines and actions") { showCommandCenter() },
+            dashboardTile("★", "My shortcuts", "Save local commands and alternate names") { showShortcuts() },
             dashboardTile("▤", "Task desk", "Plan, review and report on your tasks") { showTaskDesk() },
             dashboardTile("◖", "Voice health", "Test live speech and repair silence") { showVoiceHealth() },
             dashboardTile("⌘", "Action Core", "Apps, media, alarms, calendar & mail") { showActionCore() },
@@ -1179,6 +1180,7 @@ class MainActivity : Activity() {
             reply(l.text("Let's keep passwords and keys out of our chat.", "पासवर्ड और कुंजियाँ बातचीत में साझा मत करो।", "পাসওয়ার্ড আর চাবি কথোপকথনে শেয়ার কোরো না।"))
             return
         }
+        if (handleShortcut(raw, command)) return
         CommandQueue.split(raw)?.let { parts ->
             val plan = try { CommandQueue.parse(parts) } catch (e: IllegalArgumentException) {
                 actionStatus((e.message ?: "Review the steps.") + " Nothing was run.")
@@ -1552,6 +1554,96 @@ class MainActivity : Activity() {
             }.setNegativeButton("Close", null).create())
     }
 
+    private val shortcutStore by lazy { ShortcutStore(this) }
+
+    private fun handleShortcut(raw:String, command:String):Boolean {
+        if (command in setOf("shortcuts","my shortcuts","show my shortcuts","saved shortcuts")) {
+            showShortcuts()
+            return true
+        }
+        val name = PersonalShortcut.invocation(raw) ?: return false
+        val item = try { shortcutStore.read().firstOrNull { name in it.names } }
+            catch (_:Exception) { actionStatus("Unable to open your shortcuts. Nothing ran."); return true }
+        if (item == null) {
+            actionStatus("No shortcut matches that name. Open Tools → My shortcuts to check your phrases.")
+        } else reviewShortcut(item)
+        return true
+    }
+
+    private fun reviewShortcut(item:PersonalShortcut) {
+        try { reviewQueue(item.plan()) }
+        catch (_:Exception) { actionStatus("Review and edit this shortcut before running it.") }
+    }
+
+    private fun showShortcuts() {
+        if (!unlocked || !resumed || !versionApproved) return
+        actionStatus("Shortcuts stay on this phone. Use typed chat or reviewed voice input.")
+        val saved = try { shortcutStore.read() } catch (_:Exception) {
+            actionStatus("I couldn't open your shortcuts. No data was changed."); return
+        }
+        val panel=vertical().apply { setPadding(dp(18),dp(10),dp(18),dp(10)) }
+        panel.addView(leftLabel("Say “Run” followed by a saved name. Review the steps before they run.",14f,muted))
+        panel.addView(actionButton("New shortcut") { editShortcut(saved,null) })
+        if (saved.isEmpty()) panel.addView(secondaryButton("Try a study shortcut") { editShortcut(saved,null,true) })
+        saved.forEach { item ->
+            panel.addView(leftLabel(item.names.joinToString(" • "),18f,Color.WHITE,true))
+            panel.addView(leftLabel(item.script,14f,muted))
+            panel.addView(secondaryButton("Review and run") { reviewShortcut(item) })
+            panel.addView(secondaryButton("Edit or remove") { editShortcut(saved,item) })
+        }
+        present(AlertDialog.Builder(this).setTitle("My shortcuts • ${saved.size}/20")
+            .setView(ScrollView(this).apply { addView(panel) }).setNegativeButton("Close",null).create())
+    }
+
+    private fun editShortcut(saved:List<PersonalShortcut>, old:PersonalShortcut?, sample:Boolean=false) {
+        if (!unlocked || !resumed || !versionApproved) return
+        val panel=vertical().apply { setPadding(dp(18),dp(8),dp(18),dp(10)) }
+        fun entry(label:String, value:String, limit:Int):ProtectedEditText {
+            panel.addView(leftLabel(label,14f,muted))
+            val input=ProtectedEditText(this).apply {
+                setText(value)
+                filters=arrayOf(InputFilter.LengthFilter(limit))
+                inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                protectPrivateInput(this)
+            }
+            panel.addView(input,LinearLayout.LayoutParams(-1,-2))
+            return input
+        }
+        val names=entry("Names separated by commas, e.g. study mode, focus",old?.names?.joinToString(", ") ?: if(sample) "study mode, focus" else "",124)
+        val script=entry("One to six steps joined by “then”",old?.script ?: if(sample) "Add task Revise physics then check battery then task report" else "",500)
+        panel.addView(leftLabel("Try check battery, tell me the time, today's date, add task, task report, volume or music controls. Put an app, timer or alarm last.",13f,muted))
+        val warning=leftLabel("",14f,Color.WHITE)
+        panel.addView(warning)
+        val builder=AlertDialog.Builder(this).setTitle(if(old==null) "New shortcut" else "Edit shortcut")
+            .setView(ScrollView(this).apply { addView(panel) })
+            .setNegativeButton("Cancel") { _,_ -> showShortcuts() }
+            .setPositiveButton("Save",null)
+        if(old!=null) builder.setNeutralButton("Remove") { _,_ ->
+            present(AlertDialog.Builder(this).setTitle("Remove ${old.names.first()}?")
+                .setMessage("This removes all its aliases. Tasks already added will stay.")
+                .setNegativeButton("Keep") { _,_ -> showShortcuts() }
+                .setPositiveButton("Remove") { _,_ ->
+                    if (unlocked && resumed && versionApproved) try {
+                        shortcutStore.write(saved-old)
+                        showShortcuts()
+                    } catch (_:Exception) { actionStatus("Unable to remove the shortcut.") }
+                }.create())
+        }
+        val dialog=builder.create()
+        present(dialog)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (!unlocked || !resumed || !versionApproved || activeDialog !== dialog) return@setOnClickListener
+            val others=saved.filterNot { it==old }
+            val item=try { PersonalShortcut.create(names.text.toString(),script.text.toString(),others) }
+                catch(e:IllegalArgumentException) { warning.text=e.message; return@setOnClickListener }
+                catch(_:Exception) { warning.text="Check the command and try again.";return@setOnClickListener }
+            try {
+                shortcutStore.write(others+item)
+                showShortcuts()
+            } catch (_:Exception) { warning.text="Could not save. Check available device storage." }
+        }
+    }
+
     private fun showRoutine(steps: List<PhoneActionCore.Action>) {
         reviewQueue(CommandQueue(steps.map { CommandQueue.Step(CommandEngine.describe(it),phone=it) }))
     }
@@ -1605,6 +1697,7 @@ class MainActivity : Activity() {
                         check(level in 0..100)
                         "$level%"
                     }
+                    step.label == "Local date" -> DateFormat.getDateInstance(DateFormat.FULL).format(Date())
                     step.label == "Local time" -> DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
                     else -> when (val a = step.phone) {
                         is PhoneActionCore.Action.Volume -> "Media volume ${PhoneActionCore.volume(this,a.percent)}%"

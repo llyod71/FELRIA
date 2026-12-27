@@ -64,8 +64,8 @@ android {
         applicationId = "com.felria.assistant"
         minSdk = 31
         targetSdk = 34
-        versionCode = 48
-        versionName = "0.39.0"
+        versionCode = 49
+        versionName = "0.40.0"
     }
     // Optional owner signing. Never fall back to a random release key.
     val ownerStore = System.getenv("FELRIA_KEYSTORE")

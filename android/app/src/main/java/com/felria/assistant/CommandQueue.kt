@@ -19,12 +19,12 @@ internal class CommandQueue(val steps: List<Step>) {
         private val separator = Regex("""(?i)\s*,?\s+(?:and\s+then|then)\s+|\s+and\s+(?=(?:add task|plan task|complete task|review task|reopen task|task report|show tasks|set |open |launch |pause |resume |play |stop |next |previous |check battery|tell me the time)\b)""")
         fun split(raw:String):List<String>? {
             val s=raw.trim().replaceFirst(Regex("""(?i)^(?:(?:hey +)?felria[,! ]+)?(?:please +)?"""),"").trimEnd('.','!','?')
-            if(!Regex("""(?i)^(?:(?:add|plan|complete|review|reopen) task|task report|show tasks|set|change|media volume|volume|pause|resume|play|stop|skip|next|previous|open|launch|check battery|battery level|tell me the time|what time is it)\b""").containsMatchIn(s)) return null
+            if(!Regex("""(?i)^(?:(?:add|plan|complete|review|reopen) task|task report|show tasks|set|change|media volume|volume|pause|resume|play|stop|skip|next|previous|open|launch|check battery|check my battery|battery level|battery status|tell me the time|what time is it|today's date|current date|what day is it|show my tasks)\b""").containsMatchIn(s)) return null
             val parts=separator.split(s).map { it.trim() }
             return parts.takeIf { it.size>1 }
         }
-        fun parse(parts:List<String>):CommandQueue {
-            require(parts.size in 2..6) { "Use two to six steps." }
+        fun parse(parts:List<String>, allowSingle:Boolean=false):CommandQueue {
+            require(parts.size in 2..6 || (allowSingle && parts.size==1)) { "Use two to six steps." }
             val steps=parts.mapIndexed { i, words ->
                 require(!LiveConversation.privateCredential(words)) { "Leave credentials out of routines." }
                 val text=words.replaceFirst(Regex("(?i)^please +"),"")
@@ -43,7 +43,8 @@ internal class CommandQueue(val steps: List<Step>) {
                         else -> "Planned"
                     })
                     cmd in setOf("task report","show tasks","show my tasks") -> Step("Task report")
-                    cmd in setOf("check battery","battery level","check my battery") -> Step("Battery level")
+                    cmd in setOf("check battery","battery level","check my battery","battery status") -> Step("Battery level")
+                    cmd in setOf("today's date","todays date","current date","what day is it","what is the date") -> Step("Local date")
                     cmd in setOf("tell me the time","what time is it","time") -> Step("Local time")
                     else -> {
                         val a=CommandEngine.parseCore(cmd,text)
