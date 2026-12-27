@@ -64,8 +64,19 @@ android {
         applicationId = "com.felria.assistant"
         minSdk = 31
         targetSdk = 34
-        versionCode = 44
-        versionName = "0.35.0"
+        versionCode = 45
+        versionName = "0.36.0"
+    }
+    // Optional owner signing. Never fall back to a random release key.
+    val ownerStore = System.getenv("FELRIA_KEYSTORE")
+    if (!ownerStore.isNullOrBlank()) {
+        val ownerSigning = signingConfigs.create("owner") {
+            storeFile = File(ownerStore)
+            storePassword = requireNotNull(System.getenv("FELRIA_STORE_PASSWORD"))
+            keyAlias = requireNotNull(System.getenv("FELRIA_KEY_ALIAS"))
+            keyPassword = requireNotNull(System.getenv("FELRIA_KEY_PASSWORD"))
+        }
+        buildTypes.getByName("release").signingConfig = ownerSigning
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

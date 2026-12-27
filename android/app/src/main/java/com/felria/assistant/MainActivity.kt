@@ -1234,6 +1234,10 @@ class MainActivity : Activity() {
             })
             return
         }
+        if (command in listOf("what did you learn today", "today's learning", "daily learning", "review knowledge")) {
+            showDailyReview()
+            return
+        }
         if (handleTaskCommand(command, raw)) return
         if (runExpandedCommand(command, raw)) return
         if (handleAdaptiveCommand(command, raw, l)) return
@@ -2350,6 +2354,7 @@ class MainActivity : Activity() {
             "Wikipedia · CC BY-SA 4.0 · Reference extract; not independently verified.", "Read saved source online") {
             if (KnowledgeLookup.validSource(source, l.code)) open(Intent(Intent.ACTION_VIEW, Uri.parse(source)), "Opening the reference.")
         }
+        correctionCard(entry)
         addAnswerCard("Refresh information", "Request an updated public reference if needed.", actionTitle = "Look up online") {
             askResearch(request)
         }
@@ -3068,6 +3073,10 @@ class MainActivity : Activity() {
             .setPositiveButton("Save") { _, _ ->
                 if (!unlocked || !resumed || !versionApproved) return@setPositiveButton
                 val note = input.text.toString().trim()
+                if (existing.startsWith("Correction • ") && (!note.startsWith(existing.split(" • ", limit=3).take(2).joinToString(" • ") + " • ") || note.endsWith("—"))) {
+                    reply("Keep the correction identifier and include a note.")
+                    return@setPositiveButton
+                }
                 if (!AdaptiveMemory.safeNote(note)) {
                     reply("Note not saved. Use a short, non-sensitive fact or preference.")
                     return@setPositiveButton
@@ -3248,6 +3257,7 @@ class MainActivity : Activity() {
         box.addView(leftLabel("Personal memory and public knowledge are encrypted separately. No private conversation is uploaded or automatically saved.", 13f, muted))
         box.addView(secondaryButton("Private memory • manage & recall") { showMemory() })
         box.addView(secondaryButton("Search saved public knowledge") { askKnowledgeSearch() })
+        box.addView(secondaryButton("What I learned today") { showDailyReview() })
         box.addView(secondaryButton("What I learned • journal") { showLearningJournal() })
         box.addView(leftLabel("Daily public learning", 17f, Color.WHITE, true))
         box.addView(leftLabel(if (enabled) "Enabled · charging + unmetered internet only" else "Paused", 13f, cyan))
@@ -3283,6 +3293,55 @@ class MainActivity : Activity() {
             }.create())
     }
 
+    private fun correctionCard(entry: org.json.JSONObject) {
+        val prefix = LearningReview.prefix(entry.optString("language","en"), entry.optLong("pageId"))
+        val saved = try { memory.read() } catch (_: Exception) { return }
+        val index = saved.indexOfLast { it.startsWith(prefix) }
+        val title = entry.optString("title")
+        addAnswerCard("Private correction", if (index >= 0) saved[index].removePrefix(prefix)
+            else "Add a personal note alongside the source. It remains in Private memory until you remove it.",
+            "Owner note • unverified • local only", if (index >= 0) "Edit or forget" else "Add correction") {
+            if (unlocked && resumed && versionApproved) {
+                if (index >= 0) editMemory(index, saved[index])
+                else editMemory(null, prefix + title + " — ")
+            }
+        }
+    }
+
+    private fun showDailyReview() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val all = try { KnowledgeJournal.read(this) } catch (_: Exception) {
+            reply("The learning journal could not be opened."); return
+        }
+        val now = System.currentTimeMillis()
+        val today = all.filter { LearningReview.today(it.optLong("retrievedAt"),now) }
+        val stale = all.filter { LearningReview.stale(it.optLong("checkedAt",it.optLong("retrievedAt")),now) }
+        val category = KnowledgeJournal.category(this)
+        val next = LearningReview.suggest(category,all.filter { it.optString("language","en")=="en" }.map { it.optString("title") })
+        val panel = vertical().apply { setPadding(dp(18),dp(10),dp(18),dp(10)) }
+        panel.addView(leftLabel("New or changed today • " + today.size,18f,Color.WHITE,true))
+        if (today.isEmpty()) panel.addView(leftLabel("No new extracts today. Rechecking unchanged text does not count.",14f,muted))
+        today.forEach { item ->
+            panel.addView(secondaryButton(item.optString("title")) { showKnowledgeResults(item.optString("title")) })
+            panel.addView(leftLabel(item.optString("extract").take(180) + "…",13f,muted))
+        }
+        panel.addView(leftLabel("Due for review • " + stale.size,17f,Color.WHITE,true))
+        panel.addView(leftLabel("Over 30 days old or invalid date. Review the public title before refreshing. Save the new result to update the journal.",13f,muted))
+        stale.forEach { item ->
+            val lang = TalkLanguage.values().firstOrNull { it.code == item.optString("language","en") } ?: TalkLanguage.EN
+            panel.addView(secondaryButton("Refresh • " + item.optString("title")) {
+                askResearch(ResearchRequest(ResearchKind.WIKIPEDIA,item.optString("title"),lang))
+            })
+        }
+        if (next != null) panel.addView(secondaryButton("Explore $category • $next") {
+            askResearch(ResearchRequest(ResearchKind.WIKIPEDIA,next,TalkLanguage.EN))
+        })
+        panel.addView(secondaryButton("Choose learning topic") { chooseLearningCategory() })
+        panel.addView(secondaryButton("Search and correct saved entries") { askKnowledgeSearch() })
+        present(AlertDialog.Builder(this).setTitle("What I learned today").setView(ScrollView(this).apply { addView(panel) })
+            .setNegativeButton("Close",null).create())
+    }
+
     private fun showKnowledgeResults(query: String) {
         if (!unlocked || !resumed || !versionApproved) return
         if (query.isBlank()) { reply("Enter a title or topic to search stored public references."); return }
@@ -3307,6 +3366,7 @@ class MainActivity : Activity() {
                         }
                     }.create())
             }
+            correctionCard(entry)
         }
     }
 

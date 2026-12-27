@@ -120,10 +120,13 @@ internal object KnowledgeJournal {
         require(valid(entry))
         val old = read(ctx)
         // An unchanged revision is not new knowledge. Keep its original collection date.
-        val unchanged = old.firstOrNull { it.optString("source") == entry.optString("source") &&
-            language(it) == language(entry) && it.optString("extract") == entry.optString("extract") }
+        val unchanged = old.firstOrNull { it.optLong("pageId") == entry.optLong("pageId") &&
+            language(it) == language(entry) && LearningReview.same(it.optString("extract"), entry.optString("extract")) }
         if (unchanged != null) {
             unchanged.put("checkedAt", System.currentTimeMillis())
+            unchanged.put("source", entry.getString("source"))
+            unchanged.put("title", entry.getString("title"))
+            unchanged.put("extract", entry.getString("extract"))
             writeAll(ctx, old)
             return
         }
