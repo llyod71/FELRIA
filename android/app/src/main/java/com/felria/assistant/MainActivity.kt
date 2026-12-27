@@ -4022,8 +4022,24 @@ class MainActivity : Activity() {
             cancelLocalBrain()
             voiceContextQuestion = null
             stopSpeechPlayback()
-            if (!MicrophoneLease.available()) { showMicBusy(); return }
-            listenVoiceTurn()
+            if (turnCount >= LiveConversation.MAX_TURNS || SystemClock.elapsedRealtime() >= sessionDeadline) {
+                endVoiceSession(false)
+                return
+            }
+            val request = ++voiceTurnSerial
+            replyReached = false
+            followupAt = 0L
+            voiceTurn = VoiceTurn.WAITING
+            refreshVoiceControls()
+            window.decorView.postDelayed({
+                if (VoiceHandoff.permitted(request, voiceTurnSerial,
+                        liveConversation && conversationEnabled && voiceTurn == VoiceTurn.WAITING,
+                        SystemClock.elapsedRealtime(), sessionDeadline, turnCount, LiveConversation.MAX_TURNS)) {
+                    if (activeTtsId != null || localVoice != null || neuralPending || neuralPlayback != null ||
+                        neuralGap != null || localBrainPending || PendingResearchQueue.peek() != null) endVoiceSession(false)
+                    else listenVoiceTurn()
+                }
+            }, VoiceHandoff.GUARD_MS)
         } else beginVoiceConversation(keepConversation)
     }
 
@@ -4036,8 +4052,8 @@ class MainActivity : Activity() {
             VoiceTurn.LISTENING -> if (liveConversation) "Live chat • pause to reply locally" else "Listening locally • tap Done or pause"
             VoiceTurn.REVIEW -> "Microphone off • review your words"
             VoiceTurn.THINKING -> if (liveConversation) "Live chat • thinking privately" else "Processing your approved request"
-            VoiceTurn.SPEAKING -> "Replying • tap Mic to interrupt"
-            VoiceTurn.WAITING -> "Waiting for your next request"
+            VoiceTurn.SPEAKING -> "Replying • tap Talk to interrupt"
+            VoiceTurn.WAITING -> "Mic off • preparing to listen"
         }
         if (::liveConversationButton.isInitialized) liveConversationButton.text =
             if (liveConversation) "Stop live conversation" else if (voiceTurn != VoiceTurn.IDLE) "Stop current voice session" else "Live conversation • hands-free"
@@ -4569,7 +4585,14 @@ class MainActivity : Activity() {
             return
         }
         voiceTurn = VoiceTurn.WAITING
-        if (followupAt == 0L) followupAt = SystemClock.elapsedRealtime() + pauseMode().resumeDelayMs()
+        if (followupAt == 0L) {
+            followupAt = SystemClock.elapsedRealtime() + pauseMode().resumeDelayMs()
+            val serial = voiceTurnSerial
+            window.decorView.postDelayed({
+                if (serial == voiceTurnSerial && resumed && unlocked && versionApproved &&
+                    voiceTurn == VoiceTurn.WAITING && replyReached && !isFinishing && !isDestroyed) advanceVoiceSession()
+            }, pauseMode().resumeDelayMs())
+        }
         if (SystemClock.elapsedRealtime() >= followupAt) {
             followupAt = 0L
             listenVoiceTurn()

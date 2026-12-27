@@ -40,12 +40,22 @@ internal object NaturalSpeechPlan {
         val result = ArrayList<Segment>(MAX_SEGMENTS)
         val gentlePattern = Regex("\\b(sorry|take your time|that sounds difficult|i hear you|no rush|stress|worried)\\b", RegexOption.IGNORE_CASE)
         val brightPattern = Regex("\\b(great|wonderful|lovely|nice work|well done|congratulations|fantastic|excellent)\\b", RegexOption.IGNORE_CASE)
+        // Short replies have room for separate intonation without sacrificing the reading budget.
+        val boundary = Regex("""[.!?]+(?=\s+[A-Z])""")
+        val abbreviation = Regex("""(?i)(?:\b(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc)|\b[A-Z]|(?:[a-z]\.)+[a-z])\.$""")
         var rest = normalized
         while (rest.isNotBlank() && result.size < MAX_SEGMENTS) {
             val last = result.size == MAX_SEGMENTS - 1
             val cap = if (last) LIMIT - REMAINDER.length - 2 else if (result.isEmpty()) FIRST_LIMIT else LIMIT
             val phrase: String
-            if (rest.length <= (if (last) LIMIT else cap)) {
+            val split = if (adaptive && normalized.length <= LIMIT && result.size < 2)
+                boundary.findAll(rest).map { it.range.last + 1 }.firstOrNull {
+                    it in 6..cap && rest.length - it >= 6 && !abbreviation.containsMatchIn(rest.take(it))
+                } else null
+            if (split != null) {
+                phrase = rest.take(split)
+                rest = rest.drop(split).trimStart()
+            } else if (rest.length <= (if (last) LIMIT else cap)) {
                 phrase = rest
                 rest = ""
             } else {
@@ -61,7 +71,13 @@ internal object NaturalSpeechPlan {
             val gentle = adaptive && gentlePattern.containsMatchIn(phrase)
             val bright = adaptive && brightPattern.containsMatchIn(phrase)
             val pause = if (rest.isBlank() || last) 0L else when (phrase.lastOrNull()) {
-                '.', '?', '!' -> if (gentle) 260L else if (bright) 120L else 180L
+                '.', '?', '!' -> when {
+                    gentle -> 260L
+                    bright -> 120L
+                    adaptive && phrase.endsWith('?') -> 230L
+                    adaptive && phrase.endsWith('!') -> 145L
+                    else -> 180L
+                }
                 ';', ':' -> 110L
                 ',' -> 80L
                 else -> 35L

@@ -36,6 +36,7 @@ internal class ParticleCoreView(context: Context) : View(context) {
     internal var onEnergyChanged: ((Float) -> Unit)? = null
     internal var onVolumeChanged: ((Int) -> Unit)? = null
     private var playbackVolume = 1f
+    private val motion = VoiceMotion()
     private var energy = 0f
     private var phase = 0f
     private val palette = IntArray(24) { i ->
@@ -83,6 +84,7 @@ internal class ParticleCoreView(context: Context) : View(context) {
         generatedLevels = null
         generatedPosition = null
         microphoneLevel = 0f
+        motion.reset()
         energy = 0f
         activate(State.PREPARING, "FELRIA particle sphere, processing")
     }
@@ -92,6 +94,7 @@ internal class ParticleCoreView(context: Context) : View(context) {
         generatedLevels = null
         generatedPosition = null
         microphoneLevel = 0f
+        motion.reset()
         energy = 0f
         activate(State.LISTENING, "FELRIA particle sphere, listening")
     }
@@ -126,6 +129,7 @@ internal class ParticleCoreView(context: Context) : View(context) {
         generatedLevels = null
         generatedPosition = null
         microphoneLevel = 0f
+        motion.reset()
         energy = 0f
         onEnergyChanged?.invoke(0f)
         activate(State.READY, "FELRIA particle sphere, ready")
@@ -187,11 +191,7 @@ internal class ParticleCoreView(context: Context) : View(context) {
                 State.LISTENING -> if (now - lastMicUpdate <= 350L) microphoneLevel else 0f
                 State.SPEAKING -> amplitude(position) * playbackVolume
             }.coerceIn(0f, 1f)
-            if (state == State.SPEAKING && playbackVolume == 0f) energy = 0f
-            else {
-                val response = kotlin.math.sqrt(target) * .62f + target * .38f
-                energy += (response - energy) * if (response > energy) .84f else .24f
-            }
+            energy = motion.sample(now, target, state == State.SPEAKING && playbackVolume == 0f)
             onEnergyChanged?.invoke(energy)
             phase = (now % 120000L) / 1000f
             invalidate()
@@ -249,7 +249,7 @@ internal class ParticleCoreView(context: Context) : View(context) {
             val base = .026f * sin(p.phase * 1.7f + p.y * 7) + .019f * cos(p.x * 13 + p.z * 9)
             val breathing = .023f * sin(phase * 1.8f) + activity * .045f * sin(p.phase * 1.3f - phase * 4f)
             val ripple = energy * (.085f + .095f * sin(p.phase * 2.1f - phase * 12) + .034f * cos(p.y * 23 - phase * 20))
-            val r = radius * (1f + base + breathing + ripple)
+            val r = radius * (1f + base + breathing + ripple + .042f * motion.accent * rim)
             val perspective = 1f + depth * .057f
             val dx = cx + rx * r * perspective + energy * radius * .022f * sin(phase * 19)
             val dy = cy + ry * r * perspective + energy * radius * .016f * cos(phase * 22)
