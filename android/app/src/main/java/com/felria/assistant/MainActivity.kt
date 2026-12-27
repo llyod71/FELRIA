@@ -338,6 +338,7 @@ class MainActivity : Activity() {
     override fun onPostResume() {
         super.onPostResume()
         resumed = true
+        watchRoutes(true)
         window.decorView.removeCallbacks(voiceTicker)
         window.decorView.post(voiceTicker)
         if (::voiceCore.isInitialized) voiceCore.setForeground(true)
@@ -363,6 +364,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        watchRoutes(false)
         cancelOwnerEnrollment()
         if (ownerDownload) { OwnerSpeakerModel.cancel(); ownerDownload = false }
         cancelLocalBrain()
@@ -678,12 +680,13 @@ class MainActivity : Activity() {
         addSectionHeading(wake, "Hey FELRIA", "Setup ›") { showWakeSetup() }
         standbyStatus = leftLabel("Standby off", 14f, Color.WHITE, true)
         wake.addView(standbyStatus)
-        wake.addView(leftLabel("Local wake phrase • Optional background microphone. Stops on low battery or after two hours. Background activation uses a notification.", 12f, muted),
+        wake.addView(leftLabel("Local wake phrase • Optional background microphone. Stops on low battery or at the selected time limit. Background activation uses a notification.", 12f, muted),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
         standbyButton = actionButton("Enable wake standby") {
             if (WakeStandby.active()) { WakeStandby.stop(this); refreshVoiceControls() } else showBackgroundWake()
         }
         wake.addView(standbyButton, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
+        wake.addView(secondaryButton("Wake & audio checks") { showStandbyHealth() })
         val intelligence = glassPanel()
         addSectionHeading(intelligence, "Intelligence Core", "Manage ›") { showIntelligence() }
         intelligence.addView(leftLabel("Automatic routing", 14f, Color.WHITE, true))
@@ -766,6 +769,7 @@ class MainActivity : Activity() {
             dashboardTile("⌘", "Command Center", "Phone tools, routines and actions") { showCommandCenter() },
             dashboardTile("★", "My shortcuts", "Save local commands and alternate names") { showShortcuts() },
             dashboardTile("▤", "Task desk", "Plan, review and report on your tasks") { showTaskDesk() },
+            dashboardTile("◉", "Wake & audio checks", "Standby length, recognition and headset status") { showStandbyHealth() },
             dashboardTile("◖", "Voice health", "Test live speech and repair silence") { showVoiceHealth() },
             dashboardTile("⌘", "Action Core", "Apps, media, alarms, calendar & mail") { showActionCore() },
             dashboardTile("◉", "System assistant", "Default assistant setup") { showSystemAssistantSettings() },
@@ -3544,6 +3548,105 @@ class MainActivity : Activity() {
     private fun systemVoiceAllowed(): Boolean = voicePrefs.getBoolean("allow_public_system_voice", true)
     private fun privateSystemVoiceAllowed(): Boolean = voicePrefs.getBoolean("allow_private_offline_voice_v1", false)
 
+    private fun standbyMinutes() = com.felria.assistant.voice.StandbyPolicy.minutes(voicePrefs.getInt("standby_minutes",120))
+    private fun finalWakeOnly() = voicePrefs.getBoolean("standby_final",false)
+    private var routeWatching = false
+    private var noisyWatching = false
+    private var lastRouteEvent = "No headset loss detected"
+    private fun headsetKind(d:android.media.AudioDeviceInfo):String? = when(d.type) {
+        android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+        android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,
+        android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth"
+        android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+        android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        android.media.AudioDeviceInfo.TYPE_USB_HEADSET -> "Wired or USB"
+        else -> null
+    }
+    private fun routeLost() {
+        if (!resumed || isDestroyed || isFinishing) return
+        lastRouteEvent = "Audio output disconnected"
+        if (voiceTurn == VoiceTurn.IDLE && !localBrainPending && activeTtsId == null && localVoice == null &&
+            neuralPlayback == null && !neuralPending && neuralGap == null) return
+        endVoiceSession(true)
+        cancelLocalBrain()
+        stopSpeechPlayback()
+        lastVoiceStatus = "Audio output changed • tap Talk when ready"
+        if (::hologramStatus.isInitialized) hologramStatus.text = "AUDIO OUTPUT CHANGED"
+        refreshVoiceControls()
+    }
+    private val routeCallback = object : android.media.AudioDeviceCallback() {
+        override fun onAudioDevicesRemoved(removedDevices:Array<out android.media.AudioDeviceInfo>) {
+            if (removedDevices.any { it.isSink && headsetKind(it)!=null }) routeLost()
+        }
+    }
+    private val noisyReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context:android.content.Context, intent:Intent) {
+            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) routeLost()
+        }
+    }
+    private fun watchRoutes(start:Boolean) {
+        val manager=getSystemService(AudioManager::class.java)
+        if(start) {
+            if(!routeWatching) routeWatching=runCatching {
+                manager.registerAudioDeviceCallback(routeCallback,android.os.Handler(android.os.Looper.getMainLooper()))
+            }.isSuccess
+            if(!noisyWatching) noisyWatching=runCatching {
+                val filter=android.content.IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+                if(Build.VERSION.SDK_INT>=33) registerReceiver(noisyReceiver,filter,android.content.Context.RECEIVER_NOT_EXPORTED)
+                else registerReceiver(noisyReceiver,filter)
+            }.isSuccess
+        } else {
+            if(routeWatching) runCatching { manager.unregisterAudioDeviceCallback(routeCallback) }
+            if(noisyWatching) runCatching { unregisterReceiver(noisyReceiver) }
+            noisyWatching=false
+            routeWatching=false
+        }
+    }
+    private fun showStandbyHealth() {
+        if (!unlocked || !resumed || !versionApproved) return
+        val manager=getSystemService(AudioManager::class.java)
+        val outputs=runCatching {
+            manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).mapNotNull { headsetKind(it) }.distinct().joinToString(", ").ifBlank { "None detected" }
+        }.getOrDefault("Unavailable")
+        val mode=if(finalWakeOnly()) "Final phrase only" else "Balanced"
+        val model=englishWakeModel()
+        val mic=checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED
+        val remaining=(WakeStandby.untilMs-SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        val panel=vertical().apply { setPadding(dp(18),dp(8),dp(18),dp(12)) }
+        fun line(text:String) { panel.addView(leftLabel(text,14f,Color.WHITE)) }
+        line(WakeStandby.message)
+        if(WakeStandby.active()) line("Remaining • ${(remaining+59999L)/60000L} min")
+        line("Last session event • ${WakeStandby.lastEvent}")
+        line("English speech model • "+if(model==null) "Setup needed" else "Installed")
+        line("Microphone • "+if(!mic) "Permission needed" else if(manager.isMicrophoneMute) "Muted" else if(MicrophoneLease.available()) "Available to FELRIA" else "In use by FELRIA")
+        line("Standby permissions • "+if(WakeStandby.mayRecord(this)) "Granted" else "Check mic and notifications")
+        line("Power policy • "+if(WakeStandby.powerAllowed(this)) "Allowed" else "Paused for low battery or Battery Saver")
+        line("Owner voice • "+if(ownerVoiceProfile.exists()) "Enrolled" else "Not enrolled")
+        line("Available headset outputs • $outputs")
+        line("Android chooses the active route. Removing a headset can stop voice chat.")
+        line(if (routeWatching && noisyWatching) lastRouteEvent else "Audio monitoring limited")
+        line("Next session • ${standbyMinutes()} min • $mode")
+        line("Balanced checks partial phrases less often in quiet periods. Final phrase only waits for a complete result and may respond later.")
+        panel.addView(secondaryButton("Change next session length") {
+            val options=intArrayOf(15,30,60,120)
+            present(AlertDialog.Builder(this).setTitle("Standby limit").setItems(options.map { "$it minutes" }.toTypedArray()) { _,i ->
+                voicePrefs.edit().putInt("standby_minutes",options[i]).apply()
+                showStandbyHealth()
+            }.create())
+        })
+        panel.addView(secondaryButton(if(finalWakeOnly()) "Use balanced" else "Use final phrase only") {
+            voicePrefs.edit().putBoolean("standby_final",!finalWakeOnly()).apply()
+            showStandbyHealth()
+        })
+        panel.addView(secondaryButton("Refresh checks") { showStandbyHealth() })
+        panel.addView(secondaryButton(if(WakeStandby.active()) "Stop standby" else "Standby setup") {
+            if(WakeStandby.active()) { WakeStandby.stop(this); showStandbyHealth() } else showBackgroundWake()
+        })
+        panel.addView(secondaryButton("Voice playback test") { showVoiceHealth() })
+        present(AlertDialog.Builder(this).setTitle("Wake & audio checks").setView(ScrollView(this).apply { addView(panel) }).setNegativeButton("Close",null).create())
+    }
+
     private fun showVoiceHealth() {
         if (!unlocked || !resumed || !versionApproved) return
         val installed = NeuralVoiceModel.installed(this)
@@ -4222,7 +4325,7 @@ class MainActivity : Activity() {
             return
         }
         present(AlertDialog.Builder(this).setTitle("Enable Hey FELRIA standby?")
-            .setMessage("The microphone will run locally in an Android foreground service with a visible Stop notification. No background recordings, transcripts or queries are saved or sent. A wake phrase is not speaker verification. While FELRIA is visible, wake opens reviewed voice input; in the background, tap the wake notification and verify your identity. Standby stops after one wake, two hours, or low battery. It does not restart at boot.")
+            .setMessage("The microphone will run locally in an Android foreground service with a visible Stop notification. No background recordings, transcripts or queries are saved or sent. A wake phrase is not speaker verification. While FELRIA is visible, wake opens reviewed voice input; in the background, tap the wake notification and verify your identity. Standby stops after one wake, ${standbyMinutes()} minutes, or low battery. It does not restart at boot.")
             .setNeutralButton("Calibrate") { _, _ -> showWakeSetup() }
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Enable") { _, _ ->
@@ -4256,7 +4359,7 @@ class MainActivity : Activity() {
         cancelOfflineSpeech()
         if (!MicrophoneLease.available()) { showMicBusy(); return }
         try {
-            WakeStandby.start(this, model, voicePrefs.getString("wake_alias_" + model.id, null))
+            WakeStandby.start(this, model, voicePrefs.getString("wake_alias_" + model.id, null), standbyMinutes(), finalWakeOnly())
         } catch (_: Exception) {
             android.widget.Toast.makeText(this, "Standby could not start. Enable notifications and microphone access, then try again.", android.widget.Toast.LENGTH_LONG).show()
         }

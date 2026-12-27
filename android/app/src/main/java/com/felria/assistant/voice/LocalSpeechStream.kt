@@ -31,6 +31,7 @@ internal class LocalSpeechStream(
     private val multilingualLanguage: String? = null,
     private val onDecoding: () -> Unit = {},
     private val onEnrollment: ((FloatArray?) -> Unit)? = null,
+    private val strictWake: Boolean = false,
     private val onComplete: (String?, String) -> Unit
 ) {
     private val cancelled = AtomicBoolean(false)
@@ -96,6 +97,7 @@ internal class LocalSpeechStream(
                             val multiEndpoint = MultilingualEndpoint(pauseMode, started)
                             val transcript = TurnTranscript()
                             val candidate = StandbyCandidate()
+                            val standbyPolicy = StandbyPolicy(strictWake)
                             var nextGuard = 0L
                             var nextPartial = 0L
                             var preview = ""
@@ -131,14 +133,13 @@ internal class LocalSpeechStream(
                                 if (grammar != null) {
                                     if (end) {
                                         val words = JSONObject(r.result).optString("text").trim().take(500)
-                                        if (accept(words)) { result = words; break }
+                                        if (accept(words) && now < until && keepRunning() && !cancelled.get()) { result = words; break }
                                         candidate.reset()
                                         r.reset()
-                                    } else if (now >= nextPartial) {
-                                        nextPartial = now + 150L
+                                    } else if (standbyPolicy.poll(now,rms)) {
                                         val phrase = JSONObject(r.partialResult).optString("partial").trim().take(500)
                                         if (candidate.observe(now, if (accept(phrase)) phrase else "", rms)
-                                            && keepRunning() && !cancelled.get()) {
+                                            && now < until && keepRunning() && !cancelled.get()) {
                                             result = phrase
                                             break
                                         }
@@ -164,6 +165,8 @@ internal class LocalSpeechStream(
                                     if (endpoint.observe(now, rms, partial, finalized, combined) || transcript.fullLimit()) break
                                 }
                             }
+                            if (grammar != null && result == null && allowed && !cancelled.get())
+                                reason = "Standby time limit reached"
                             if (grammar == null && !cancelled.get() && allowed && keepRunning()) {
                                 transcript.add(collect(JSONObject(r.finalResult)))
                                 val words = transcript.full()

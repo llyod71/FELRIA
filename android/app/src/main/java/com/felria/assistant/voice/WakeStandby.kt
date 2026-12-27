@@ -39,6 +39,8 @@ internal object WakeStandby {
         private set
     @Volatile var message = "Standby off"
         private set
+    @Volatile var lastEvent = "No standby session yet"
+    @Volatile var untilMs = 0L
     private var signal: Pair<String, Long>? = null
 
     @Synchronized fun update(value: State, detail: String) {
@@ -86,13 +88,13 @@ internal object WakeStandby {
         if (state == State.DETECTED) update(State.OFF, "Standby off")
     }
     fun consumeNotification(c: Context, intent: Intent): Boolean = consume(c, intent.getStringExtra(TOKEN))
-    fun start(c: Context, model: SpeechModelSpec, alias: String?) {
+    fun start(c: Context, model: SpeechModelSpec, alias: String?, minutes:Int, strict:Boolean) {
         check(!active() && mayRecord(c) && powerAllowed(c) && MicrophoneLease.available())
         clear(c)
         update(State.STARTING, "Loading local wake model")
         try {
             c.startForegroundService(Intent(c, FelriaWakeService::class.java)
-                .setAction(FelriaWakeService.START).putExtra("model", model.id).putExtra("alias", alias))
+                .setAction(FelriaWakeService.START).putExtra("model", model.id).putExtra("alias", alias).putExtra("minutes",minutes).putExtra("strict",strict))
         } catch (e: RuntimeException) { update(State.ERROR, "Android blocked standby start"); throw e }
     }
     fun stop(c: Context) {
@@ -167,15 +169,37 @@ class FelriaWakeService : Service() {
                 "hey fel rhea", "hey fell rear", "hey fel rear", "hey fell rea", "hey fell ree uh",
                 "hey fel ree uh", "[unk]").distinct()
             val grammar = JSONArray(aliases).toString()
-            stream = LocalSpeechStream(applicationContext, model, grammar, 2 * 60 * 60 * 1000L,
-                keepRunning = { WakeStandby.powerAllowed(this) && WakeStandby.mayRecord(this) },
+            val duration = StandbyPolicy.minutes(intent.getIntExtra("minutes",120)) * 60_000L
+            val strict = intent.getBooleanExtra("strict",false)
+            val until = SystemClock.elapsedRealtime() + duration
+            WakeStandby.untilMs = until
+            WakeStandby.lastEvent = if(strict) "Starting • final phrase only" else "Starting • balanced"
+            stream = LocalSpeechStream(applicationContext, model, grammar, duration, strictWake = strict,
+                keepRunning = { SystemClock.elapsedRealtime() < until && WakeStandby.active() && WakeStandby.state != WakeStandby.State.STOPPING && WakeStandby.powerAllowed(this) && WakeStandby.mayRecord(this) },
                 accept = { WakePhrase.command(it, alias) == "" && !it.contains("[unk]", true) },
-                onReady = { ui.post { if (!closed) WakeStandby.update(WakeStandby.State.IDLE, "Offline standby • Say Hey FELRIA") } },
+                onReady = { ui.post { if (!closed && WakeStandby.state == WakeStandby.State.STARTING) {
+                    WakeStandby.lastEvent = if(strict) "Listening • final phrase only" else "Listening • balanced"
+                    WakeStandby.update(WakeStandby.State.IDLE, "Offline standby • Say Hey FELRIA")
+                } } },
                 onComplete = { words, reason -> ui.post {
                     if (!closed) {
                         stream = null
-                        if (words != null) WakeStandby.signal(this)
-                        else WakeStandby.update(WakeStandby.State.OFF, reason)
+                        val now = SystemClock.elapsedRealtime()
+                        val allowed = runCatching { WakeStandby.powerAllowed(this) && WakeStandby.mayRecord(this) }.getOrDefault(false)
+                        val ready = WakeStandby.state == WakeStandby.State.IDLE
+                        if (words != null && StandbyPolicy.canSignal(ready,allowed,now,until)) {
+                            WakeStandby.lastEvent = "Wake phrase detected"
+                            WakeStandby.signal(this)
+                        } else {
+                            val detail = when {
+                                now >= until -> "Standby time limit reached"
+                                !allowed -> "Stopped for power or permissions"
+                                !ready && WakeStandby.state == WakeStandby.State.STOPPING -> "Stopped by request"
+                                else -> reason
+                            }
+                            WakeStandby.lastEvent = detail
+                            WakeStandby.update(WakeStandby.State.OFF, detail)
+                        }
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
                     } else if (WakeStandby.state == WakeStandby.State.STOPPING)
@@ -196,6 +220,8 @@ class FelriaWakeService : Service() {
     override fun onDestroy() {
         closed = true
         val hadStream = stream != null
+        if (hadStream) WakeStandby.lastEvent = "Standby stopped"
+        WakeStandby.untilMs = 0L
         stream?.stop()
         stream = null
         if (WakeStandby.state != WakeStandby.State.DETECTED && WakeStandby.state != WakeStandby.State.ERROR) {
