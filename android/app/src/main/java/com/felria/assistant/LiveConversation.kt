@@ -20,9 +20,10 @@ internal class LiveConversation {
     private var greetings = 0
     private var jokes = 0
     private var followups = 0
+    private val clarify = Clarifier()
 
     fun clear() {
-        turns.clear(); topic = Topic.NONE; subject = null
+        clarify.reset(); turns.clear(); topic = Topic.NONE; subject = null
         greetings = 0; jokes = 0; followups = 0
     }
 
@@ -67,7 +68,7 @@ internal class LiveConversation {
     fun isFollowUp(input: String): Boolean {
         if (!hasContext()) return false
         val q = normalize(input)
-        return q in setOf("why", "how", "what about that", "what do you mean", "explain that", "explain again",
+        return clarify.localOnly(q) || q in Clarifier.follow || q in setOf("why", "how", "what about that", "what do you mean", "explain that", "explain again",
             "tell me more", "can you explain more", "make it shorter", "explain it simply", "in simpler words",
             "what should i do", "what should i do next", "then what", "continue", "go on",
             "और बताओ", "फिर क्या", "आसान भाषा में बताओ", "আরও বলো", "তারপর কী", "সহজ করে বলো") ||
@@ -87,6 +88,11 @@ internal class LiveConversation {
         if (privateCredential(input)) {
             clear()
             return say("Let's keep passwords and keys out of our chat.", "पासवर्ड और कुंजियाँ बातचीत में साझा मत करो।", "পাসওয়ার্ড আর চাবি কথোপকথনে শেয়ার কোরো না।")
+        }
+        clarify.reply(canonical, l, hasContext())?.let {
+            topic = Topic.NONE
+            subject = null
+            return it
         }
         if (q in repeatCommands) return lastAnswer() ?: say("We haven't had an earlier reply yet.", "अभी कोई पिछला जवाब नहीं है।", "এখনও আগের কোনও উত্তর নেই।")
         if (q in questionCommands) return lastQuestion()?.let {
@@ -201,7 +207,7 @@ internal class LiveConversation {
 
     fun limitedReply(l: TalkLanguage): String =
         if (topic == Topic.FRAGMENT) l.text("Thanks for continuing. I need the local brain to understand the rest of that thought.", "आगे बताने के लिए धन्यवाद। पूरी बात समझने के लिए स्थानीय AI मॉडल चाहिए।", "বাকি কথা বুঝতে স্থানীয় AI মডেল দরকার।")
-        else l.text("I don't have a good answer to that yet. The basic offline conversation can handle greetings, study follow-ups and jokes; enable the local brain for broader questions.", "अभी मेरे पास इसका अच्छा जवाब नहीं है। विस्तृत सवालों के लिए स्थानीय AI मॉडल चालू करो।", "এখনও এর ভালো উত্তর আমার কাছে নেই। বিস্তারিত প্রশ্নের জন্য স্থানীয় AI মডেল চালু করো।")
+        else l.text("I'm not sure enough to answer that offline. Try a more specific question, or enable the local brain for a broader discussion.", "अभी मेरे पास इसका अच्छा जवाब नहीं है। विस्तृत सवालों के लिए स्थानीय AI मॉडल चालू करो।", "এখনও এর ভালো উত্তর আমার কাছে নেই। বিস্তারিত প্রশ্নের জন্য স্থানীয় AI মডেল চালু করো।")
 
     companion object {
         const val MAX_TURNS = 12
@@ -219,7 +225,7 @@ internal class LiveConversation {
         private fun normalize(text: String) = ConversationLanguage.canonical(text).trimEnd('।', '?', '!', '.', ',', '…').trim()
         fun isIncomplete(text: String): Boolean {
             val q = normalize(text)
-            return q in setOf("um", "uh", "erm", "well", "actually", "i wanted to", "i was going to", "i need to", "i want to", "you know", "because", "and then", "मतलब", "मैं कहना चाहता", "মানে", "আমি বলতে চাই") ||
+            return q in Clarifier.prompts || q in Clarifier.comparisons || q in setOf("um", "uh", "erm", "well", "actually", "i wanted to", "i was going to", "i need to", "i want to", "you know", "because", "and then", "मतलब", "मैं कहना चाहता", "মানে", "আমি বলতে চাই") ||
                 q.substringAfterLast(' ') in setOf("and", "but", "because", "then", "if", "or", "और", "लेकिन", "क्योंकि", "अगर", "এবং", "কিন্তু", "কারণ", "যদি")
         }
         fun stopRequested(text: String): Boolean = normalize(text) in setOf(
@@ -233,7 +239,7 @@ internal class LiveConversation {
         fun system(language: String, live: Boolean, style: ConversationStyle): String =
             "You are FELRIA, a friendly AI assistant, not human. Reply in $language using its usual script. Understand Romanized Hindi/Bengali and mixed language. " +
                 (if (live) "Speak in 1 to 3 short sentences." else "Answer directly.") +
-                " Use recent turns to resolve references, corrections and follow-ups. If the owner stops mid-sentence, invite them to finish. Do not guess missing facts. Avoid repeating greetings or asking the same question. " +
+                " Use recent turns to resolve references, corrections and follow-ups. If the owner stops mid-sentence, invite them to finish. Treat a short answer to your clarification as the missing detail. If unsure, name the uncertainty and ask one specific question. Do not guess missing facts. Avoid repeating greetings or asking the same question. " +
                 (when (style) {
                     ConversationStyle.NATURAL -> "Be warm, conversational and lightly playful where appropriate. "
                     ConversationStyle.CONCISE -> "Be brief and practical; avoid filler. "
