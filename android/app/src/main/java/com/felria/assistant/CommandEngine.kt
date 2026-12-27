@@ -81,7 +81,7 @@ internal object CommandEngine {
         }
     }
 
-    private fun parseCore(text: String, raw: String): PhoneActionCore.Action? =
+    fun parseCore(text: String, raw: String): PhoneActionCore.Action? =
         PhoneActionCore.parse(coreText(text), raw)
 
     // Only unambiguous playback/volume steps may precede another step. A handoff must be last,

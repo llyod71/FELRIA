@@ -1179,6 +1179,14 @@ class MainActivity : Activity() {
             reply(l.text("Let's keep passwords and keys out of our chat.", "पासवर्ड और कुंजियाँ बातचीत में साझा मत करो।", "পাসওয়ার্ড আর চাবি কথোপকথনে শেয়ার কোরো না।"))
             return
         }
+        CommandQueue.split(raw)?.let { parts ->
+            val plan = try { CommandQueue.parse(parts) } catch (e: IllegalArgumentException) {
+                actionStatus((e.message ?: "Review the steps.") + " Nothing was run.")
+                return
+            } catch (_: Exception) { actionStatus("Check the routine. Nothing was run."); return }
+            reviewQueue(plan)
+            return
+        }
         if (command in listOf("conversation style", "chat style", "conversation settings")) { showConversationStyle(); return }
         val requested = ConversationLanguage.requestedReply(command)
         if (requested != null) { setReplyLanguage(requested); return }
@@ -1545,54 +1553,83 @@ class MainActivity : Activity() {
     }
 
     private fun showRoutine(steps: List<PhoneActionCore.Action>) {
-        val summary = steps.mapIndexed { i, step -> "${i + 1}. ${CommandEngine.describe(step)}" }.joinToString("\n")
-        actionStatus("Review the complete routine before running it.")
-        present(AlertDialog.Builder(this).setTitle("Review routine")
-            .setMessage(summary + "\n\nOnly the last step may open an app or system screen. A media command is a request, not proof of playback.")
-            .setNegativeButton("Cancel") { _, _ -> actionStatus("Routine cancelled. Nothing was run.") }
-            .setPositiveButton("Run routine") { _, _ ->
-                if (unlocked && resumed && versionApproved) runRoutine(steps)
-            }.create())
+        reviewQueue(CommandQueue(steps.map { CommandQueue.Step(CommandEngine.describe(it),phone=it) }))
     }
 
-    private fun runRoutine(steps: List<PhoneActionCore.Action>) {
+    private fun reviewQueue(plan: CommandQueue, error: String? = null) {
         if (!unlocked || !resumed || !versionApproved) return
-        val last = steps.lastOrNull() ?: return
-        val handoff = when (last) {
-            is PhoneActionCore.Action.Launch -> PhoneActionCore.appIntent(this, last.label)
-            is PhoneActionCore.Action.Alarm -> PhoneActionCore.alarmIntent(last)
-            is PhoneActionCore.Action.Timer -> PhoneActionCore.timerIntent(last)
-            else -> null
-        }
-        if (last is PhoneActionCore.Action.Launch && handoff == null) {
-            actionStatus("The last app could not be found. Nothing was run."); return
-        }
-        actionStatus("Running your reviewed routine.")
-        val completed = mutableListOf<String>()
-        try {
-            steps.forEachIndexed { index, step ->
-                if (!unlocked || !resumed || !versionApproved) {
-                    actionStatus("Routine stopped after ${completed.size} step(s)."); return
-                }
-                when (step) {
-                    is PhoneActionCore.Action.Volume -> completed.add("Media volume: ${PhoneActionCore.volume(this, step.percent)}%")
-                    is PhoneActionCore.Action.Media -> {
-                        PhoneActionCore.media(this, step)
-                        completed.add("${step.description} requested")
-                    }
-                    else -> {
-                        if (index != steps.lastIndex || handoff == null) {
-                            actionStatus("Routine stopped at an unsupported action."); return
-                        }
-                        phoneHandoff(handoff, (completed + "Opening last step for review.").joinToString("\n"))
-                        return
-                    }
-                }
+        val progress = "${plan.index} of ${plan.steps.size} steps processed"
+        val info = error ?: "Check all steps. Media requests and app handoffs cannot confirm what another app did."
+        actionStatus(progress)
+        val expected = plan.index
+        val dialog = AlertDialog.Builder(this).setTitle(if (error == null) "Review routine" else "Paused • step ${expected+1}")
+            .setMessage("$info\n\n" + plan.report())
+            .setNegativeButton("Cancel") { _, _ -> actionStatus("$progress. Remaining steps cancelled.") }
+            .setOnCancelListener { actionStatus("$progress. Remaining steps cancelled.") }
+            .setPositiveButton(if (error == null) "Run routine" else "Retry step") { _, _ ->
+                if (plan.index == expected) runQueue(plan)
             }
-            actionStatus(completed.joinToString("\n"))
-        } catch (_: RuntimeException) {
-            actionStatus("Routine stopped after ${completed.size} step(s). Earlier changes may remain.")
+        if (error != null) dialog.setNeutralButton("Skip step") { _, _ ->
+            if (unlocked && resumed && versionApproved && plan.record(expected,"Skipped")) runQueue(plan)
         }
+        present(dialog.create())
+    }
+
+    private fun runQueue(plan:CommandQueue) {
+        if (!unlocked || !resumed || !versionApproved) return
+        while (!plan.done) {
+            if (!unlocked || !resumed || !versionApproved || getSystemService(KeyguardManager::class.java).isDeviceLocked) return
+            val step = plan.current ?: break
+            val i = plan.index
+            try {
+                val title = step.title
+                val change = step.update
+                val outcome = when {
+                    title != null -> {
+                        val match = taskLedger.read().firstOrNull { it.status != "Done" && it.title.equals(title,true) }
+                        if (match != null) "Already open • #${match.id}" else "Saved • #${taskLedger.add(title).id}"
+                    }
+                    change != null -> {
+                        if (!taskLedger.update(change.first,change.second)) {
+                            reviewQueue(plan,"Task #${change.first} was not found. Skip it to continue or cancel to check your task desk.")
+                            return
+                        }
+                        change.second
+                    }
+                    step.label == "Task report" -> {
+                        val tasks = taskLedger.read()
+                        "${tasks.count { it.status == "Planned" }} planned, ${tasks.count { it.status == "Needs review" }} need review, ${tasks.count { it.status == "Done" }} done"
+                    }
+                    step.label == "Battery level" -> {
+                        val level = getSystemService(android.os.BatteryManager::class.java).getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                        check(level in 0..100)
+                        "$level%"
+                    }
+                    step.label == "Local time" -> DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
+                    else -> when (val a = step.phone) {
+                        is PhoneActionCore.Action.Volume -> "Media volume ${PhoneActionCore.volume(this,a.percent)}%"
+                        is PhoneActionCore.Action.Media -> { PhoneActionCore.media(this,a); "Requested" }
+                        else -> {
+                            check(i == plan.steps.lastIndex)
+                            val intent = when (a) {
+                                is PhoneActionCore.Action.Launch -> PhoneActionCore.appIntent(this,a.label)
+                                is PhoneActionCore.Action.Alarm -> PhoneActionCore.alarmIntent(a)
+                                is PhoneActionCore.Action.Timer -> PhoneActionCore.timerIntent(a)
+                                else -> null
+                            }
+                            if (intent == null) { reviewQueue(plan,"No matching app was found. Earlier steps remain in place."); return }
+                            startActivity(intent)
+                            "Handed to Android • check the other app"
+                        }
+                    }
+                }
+                if (!plan.record(i,outcome)) return
+            } catch (_: Exception) {
+                reviewQueue(plan,"Unable to confirm this step. Check the result before retrying. Previous steps won't repeat.")
+                return
+            }
+        }
+        actionStatus("${plan.index} of ${plan.steps.size} steps processed\n\n" + plan.report())
     }
 
     private fun launchSelectedItem(code: Int, intent: Intent, message: String) {
